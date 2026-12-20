@@ -211,6 +211,21 @@ static inline kern_return_t uke_hv_doorbell_ring(uke_hv_vm_t *vm, uint64_t label
     return kr;
 }
 
+static inline kern_return_t uke_hv_pool_control(io_connect_t conn, uint64_t target_mb,
+                                                uint64_t *pool_bytes_out,
+                                                uint64_t *chunk_count_out,
+                                                uint64_t *in_use_out) {
+    uint64_t in[1] = {target_mb};
+    uint64_t out[3] = {0};
+    uint32_t out_cnt = 3;
+    kern_return_t kr = IOConnectCallScalarMethod(conn, kUkeGunyahSelPoolControl,
+                                                 in, 1, out, &out_cnt);
+    if (pool_bytes_out)  *pool_bytes_out  = out[0];
+    if (chunk_count_out) *chunk_count_out = out[1];
+    if (in_use_out)      *in_use_out      = out[2];
+    return kr;
+}
+
 static inline kern_return_t uke_hv_vm_destroy(uke_hv_vm_t *vm,
                                               uint64_t *mask_out, int64_t *last_err_out) {
     if (vm->ram_va) {

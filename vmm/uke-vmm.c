@@ -535,6 +535,9 @@ static int cmd_info(void) {
     }
     uke_hv_caps_t caps = {0};
     kr = uke_hv_get_caps(conn, &caps);
+    uint64_t pool_bytes = 0, pool_chunks = 0, pool_in_use = 0;
+    kern_return_t pkr = uke_hv_pool_control(conn, UKE_GUNYAH_POOL_QUERY,
+                                            &pool_bytes, &pool_chunks, &pool_in_use);
     IOServiceClose(conn);
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "uke-vmm: GET_CAPS failed: 0x%x\n", kr);
@@ -551,6 +554,39 @@ static int cmd_info(void) {
     printf("  flags0    = 0x%016llx\n", (unsigned long long)caps.flags0);
     printf("  self_vmid = %llu\n", (unsigned long long)caps.self_vmid);
     printf("  max_ram   = %llu MiB\n", (unsigned long long)(caps.max_ram >> 20));
+    if (pkr == KERN_SUCCESS) {
+        printf("  pool      = %llu MiB (%llu chunks, in_use=%llu)\n",
+               (unsigned long long)(pool_bytes >> 20),
+               (unsigned long long)pool_chunks,
+               (unsigned long long)pool_in_use);
+    }
+    return 0;
+}
+
+static int cmd_pool(const char *arg) {
+    uint64_t target_mb = UKE_GUNYAH_POOL_QUERY;
+    if (arg && strcmp(arg, "status") != 0) {
+        target_mb = strtoull(arg, NULL, 0);
+    }
+    io_connect_t conn = IO_OBJECT_NULL;
+    kern_return_t kr = uke_hv_open(&conn);
+    if (kr != KERN_SUCCESS) {
+        fprintf(stderr, "uke-vmm: open %s failed: 0x%x\n", UKE_GUNYAH_SERVICE_NAME, kr);
+        return 1;
+    }
+    uint64_t pool_bytes = 0, pool_chunks = 0, pool_in_use = 0;
+    kr = uke_hv_pool_control(conn, target_mb, &pool_bytes, &pool_chunks, &pool_in_use);
+    IOServiceClose(conn);
+    if (kr != KERN_SUCCESS) {
+        fprintf(stderr, "uke-vmm: POOL_CONTROL failed: 0x%x (pool=%llu MiB chunks=%llu in_use=%llu)\n",
+                kr, (unsigned long long)(pool_bytes >> 20),
+                (unsigned long long)pool_chunks, (unsigned long long)pool_in_use);
+        return 1;
+    }
+    printf("Gunyah RAM pool: %llu MiB (%llu chunks, in_use=%llu)\n",
+           (unsigned long long)(pool_bytes >> 20),
+           (unsigned long long)pool_chunks,
+           (unsigned long long)pool_in_use);
     return 0;
 }
 
@@ -1049,6 +1085,9 @@ int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "info") == 0) {
         return cmd_info();
     }
+    if (strcmp(argv[1], "pool") == 0) {
+        return cmd_pool((argc >= 3) ? argv[2] : "status");
+    }
     if (strcmp(argv[1], "selftest") == 0) {
         return run_payload(kSelftestStub, sizeof(kSelftestStub), NULL, 0, NULL, 0, NULL, 2, 0, 1, NULL, 0, NULL, NULL, 32, 0, 0);
     }
@@ -1126,9 +1165,10 @@ int main(int argc, char **argv) {
     fprintf(stderr,
             "Usage:\n"
             "  %s info\n"
+            "  %s pool [status|0|2..512]\n"
             "  %s selftest\n"
             "  %s run <payload.bin> [--mem-mb N] [--dtb file.dtb] [--iters N]\n"
             "  %s linux <Image> [--initrd initramfs.cpio.gz] [--mem-mb 64..512] [--cpus 1..4] [--disk rootfs.img] [--net] [--share dir[:tag]] [--shm-kb N | --shm-mb N] [--cmdline \"...\"]\n",
-            argv[0], argv[0], argv[0], argv[0]);
+            argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 1;
 }

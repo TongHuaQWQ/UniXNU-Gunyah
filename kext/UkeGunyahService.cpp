@@ -37,6 +37,7 @@ IOReturn uke_gunyah_vm_vcpu_run(UkeGunyahVm *vm, uint64_t in3[3], uint64_t out5[
 IOReturn uke_gunyah_vm_vcpu_run_ex(UkeGunyahVm *vm, uint32_t vcpuIdx, uint64_t in3[3], uint64_t out5[5]);
 IOReturn uke_gunyah_vm_get_resources(UkeGunyahVm *vm, uint64_t out4[4]);
 IOReturn uke_gunyah_vm_doorbell_ring(UkeGunyahVm *vm, uint64_t key, uint64_t mask, uint64_t *hypErrOut);
+IOReturn uke_gunyah_pool_control(uint64_t targetMb, uint64_t out3[3]);
 IOReturn uke_gunyah_vm_destroy(UkeGunyahVm *vm, uint64_t out2[2]);
 IOBufferMemoryDescriptor *uke_gunyah_vm_retain_shm(UkeGunyahVm *vm);
 }
@@ -204,6 +205,12 @@ class UkeGunyahUserClient : public IOUserClient {
         return kr;
     }
 
+    static IOReturn sPoolControl(OSObject *, void *, IOExternalMethodArguments *args) {
+        if (!args || args->scalarInputCount < 1 || args->scalarOutputCount < 3)
+            return kIOReturnBadArgument;
+        return uke_gunyah_pool_control(args->scalarInput[0], args->scalarOutput);
+    }
+
     static IOReturn sDestroyVm(OSObject *target, void *, IOExternalMethodArguments *args) {
         auto *self = static_cast<UkeGunyahUserClient *>(target);
         if (!self || !self->fLock || !args || args->scalarOutputCount < 2)
@@ -281,6 +288,7 @@ public:
             {&UkeGunyahUserClient::sVcpuRunEx,      4, 0, 5, 0},
             {&UkeGunyahUserClient::sGetVmResources, 0, 0, 4, 0},
             {&UkeGunyahUserClient::sDoorbellRing,   2, 0, 1, 0},
+            {&UkeGunyahUserClient::sPoolControl,    1, 0, 3, 0},
         };
         if (!fOwner) return kIOReturnNotAttached;
         if (selector >= kUkeGunyahSelCount) return kIOReturnUnsupported;

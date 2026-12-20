@@ -21,7 +21,7 @@
 
 extern "C" void uke_gunyah_service_publish(void) __attribute__((weak_import));
 
-static constexpr unsigned kMaxGuestChunks = 64u;
+static constexpr unsigned kMaxGuestChunks = 2048u;
 
 struct UkeGunyahChunk {
     IOBufferMemoryDescriptor *buf;
@@ -1081,10 +1081,10 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
         vm->chunkCount = 0;
     };
 
-    // Fast path: borrow from early-boot pre-reserved physical pool (immune to macOS RAM fragmentation).
+    // Fast path: borrow from pre-reserved physical pool (up to ramSize) and dynamically top-up any remainder.
     uint64_t allocated = 0;
     IOLockLock(gEnv.lock);
-    if (!gEnv.poolInUse && gEnv.poolCount > 0 && gEnv.poolBytes >= ramSize) {
+    if (!gEnv.poolInUse && gEnv.poolCount > 0) {
         gEnv.poolInUse = true;
         vm->usesPool = true;
         for (unsigned i = 0; i < gEnv.poolCount && allocated < ramSize && vm->chunkCount < kMaxGuestChunks; ++i) {
@@ -1110,22 +1110,24 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
         }
     }
 
-    // Fallback: allocate Guest RAM dynamically in scatter-gather chunks (8 MiB -> 4 MiB -> 2 MiB)
+    // Fallback: allocate remaining Guest RAM dynamically in scatter-gather chunks
+    // (8 MiB -> 4 MiB -> 2 MiB -> 1 MiB -> 512 KiB -> 256 KiB -> 128 KiB) to survive host RAM fragmentation.
+    static constexpr uint64_t kDynSizes[7] = {
+        8ULL * 1024 * 1024, 4ULL * 1024 * 1024, 2ULL * 1024 * 1024,
+        1ULL * 1024 * 1024, 512ULL * 1024,      256ULL * 1024,
+        128ULL * 1024
+    };
     while (allocated < ramSize && vm->chunkCount < kMaxGuestChunks) {
         const uint64_t rem = ramSize - allocated;
-        const uint64_t trySizes[3] = {
-            (rem >= 8ULL * 1024 * 1024) ? (8ULL * 1024 * 1024) : rem,
-            (rem >= 4ULL * 1024 * 1024) ? (4ULL * 1024 * 1024) : rem,
-            2ULL * 1024 * 1024
-        };
         IOBufferMemoryDescriptor *buf = nullptr;
         uint64_t gotSize = 0;
-        for (unsigned ti = 0; ti < 3; ++ti) {
-            const uint64_t sz = trySizes[ti];
+        for (unsigned ti = 0; ti < 7u; ++ti) {
+            const uint64_t sz = kDynSizes[ti];
             if (sz > rem || sz == 0) continue;
-            if (ti > 0 && sz == trySizes[ti - 1]) continue;
-            buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-                kernel_task, kOpts, static_cast<mach_vm_size_t>(sz), 0x0000000FFFE00000ULL);
+            if (sz >= 2ULL * 1024 * 1024) {
+                buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                    kernel_task, kOpts, static_cast<mach_vm_size_t>(sz), 0x0000000FFFE00000ULL);
+            }
             if (!buf) {
                 buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
                     kernel_task, kOpts, static_cast<mach_vm_size_t>(sz), 0x0000000FFFFFF000ULL);
@@ -1160,6 +1162,7 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
         c.guestOff = allocated;
         c.prepared = true;
         c.scmAssigned = false;
+        c.fromPool = false;
         allocated += gotSize;
     }
     if (allocated < ramSize) {
@@ -1491,6 +1494,104 @@ IOReturn uke_gunyah_vm_doorbell_ring(UkeGunyahVm *vm, uint64_t key, uint64_t mas
     return kIOReturnSuccess;
 }
 
+IOReturn uke_gunyah_pool_control(uint64_t targetMb, uint64_t out3[3]) {
+    if (!gEnv.ready || !gEnv.lock) return kIOReturnNotReady;
+    IOLockLock(gEnv.lock);
+    if (targetMb == UKE_GUNYAH_POOL_QUERY) {
+        if (out3) {
+            out3[0] = gEnv.poolBytes;
+            out3[1] = gEnv.poolCount;
+            out3[2] = gEnv.poolInUse ? 1ULL : 0ULL;
+        }
+        IOLockUnlock(gEnv.lock);
+        return kIOReturnSuccess;
+    }
+    if (gEnv.poolInUse) {
+        if (out3) {
+            out3[0] = gEnv.poolBytes;
+            out3[1] = gEnv.poolCount;
+            out3[2] = 1ULL;
+        }
+        IOLockUnlock(gEnv.lock);
+        return kIOReturnBusy;
+    }
+    // Mark pool busy while resizing outside gEnv.lock so IOBufferMemoryDescriptor may sleep safely.
+    gEnv.poolInUse = true;
+    IOLockUnlock(gEnv.lock);
+
+    if (targetMb > 512ULL) targetMb = 512ULL;
+    const uint64_t targetBytes = targetMb * 1024ULL * 1024ULL;
+
+    // Shrink or completely reclaim pool back to macOS
+    while (gEnv.poolCount > 0 && (targetBytes == 0 || gEnv.poolBytes > targetBytes)) {
+        UkeGunyahChunk &pc = gEnv.pool[--gEnv.poolCount];
+        if (pc.buf) {
+            if (pc.prepared) pc.buf->complete();
+            pc.buf->release();
+            pc.buf = nullptr;
+        }
+        gEnv.poolBytes = (gEnv.poolBytes >= pc.size) ? (gEnv.poolBytes - pc.size) : 0;
+        memset(&pc, 0, sizeof(pc));
+    }
+
+    // Grow pool on demand using decreasing contiguous chunk sizes down to 128 KiB
+    if (targetBytes > gEnv.poolBytes) {
+        const IOOptionBits kPoolOpts =
+            static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous) |
+            static_cast<IOOptionBits>(kIODirectionInOut);
+        static constexpr uint64_t kGrowSizes[10] = {
+            64ULL * 1024 * 1024, 32ULL * 1024 * 1024, 16ULL * 1024 * 1024,
+             8ULL * 1024 * 1024,  4ULL * 1024 * 1024,  2ULL * 1024 * 1024,
+             1ULL * 1024 * 1024, 512ULL * 1024,       256ULL * 1024,
+            128ULL * 1024
+        };
+        while (gEnv.poolBytes < targetBytes && gEnv.poolCount < kMaxGuestChunks) {
+            const uint64_t rem = targetBytes - gEnv.poolBytes;
+            IOBufferMemoryDescriptor *pbuf = nullptr;
+            uint64_t got = 0;
+            for (unsigned ci = 0; ci < 10u; ++ci) {
+                const uint64_t sz = kGrowSizes[ci];
+                if (sz > rem) continue;
+                if (sz >= 2ULL * 1024 * 1024) {
+                    pbuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                        kernel_task, kPoolOpts, static_cast<mach_vm_size_t>(sz), 0x0000000FFFE00000ULL);
+                }
+                if (!pbuf) {
+                    pbuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                        kernel_task, kPoolOpts, static_cast<mach_vm_size_t>(sz), 0x0000000FFFFFF000ULL);
+                }
+                if (pbuf) { got = sz; break; }
+            }
+            if (!pbuf) break;
+            if (pbuf->prepare() != kIOReturnSuccess) { pbuf->release(); break; }
+            IOByteCount seg = 0;
+            const uint64_t pa = static_cast<uint64_t>(pbuf->getPhysicalSegment(0, &seg));
+            uint8_t *va = static_cast<uint8_t *>(pbuf->getBytesNoCopy());
+            if (!va || pa == 0 || seg < got) { pbuf->complete(); pbuf->release(); break; }
+            UkeGunyahChunk &pc = gEnv.pool[gEnv.poolCount++];
+            pc.buf = pbuf;
+            pc.phys = pa;
+            pc.va = va;
+            pc.size = got;
+            pc.guestOff = gEnv.poolBytes;
+            pc.prepared = true;
+            pc.scmAssigned = false;
+            pc.fromPool = true;
+            gEnv.poolBytes += got;
+        }
+    }
+
+    IOLockLock(gEnv.lock);
+    gEnv.poolInUse = false;
+    if (out3) {
+        out3[0] = gEnv.poolBytes;
+        out3[1] = gEnv.poolCount;
+        out3[2] = 0ULL;
+    }
+    IOLockUnlock(gEnv.lock);
+    return kIOReturnSuccess;
+}
+
 IOReturn uke_gunyah_vm_destroy(UkeGunyahVm *vm, uint64_t out2[2]) {
     if (!vm) return kIOReturnSuccess;
     uint64_t mask = 0;
@@ -1624,10 +1725,10 @@ void probeThread(void *arg, wait_result_t) {
     gEnv.hostVmid = hostVmid;
     gEnv.ready = (gEnv.lock != nullptr && gEnv.scmVa != nullptr && liveCapOk && idUse.a0 != 0);
 
-    // Pre-reserve contiguous physical RAM pool at early boot (default 64 MiB) before macOS fragments RAM.
+    // Pre-reserve contiguous physical RAM pool at early boot (default 64 MiB; boot-arg gunyah-pool-mb=0..512).
     unsigned poolMb = 64u;
     PE_parse_boot_argn("gunyah-pool-mb", &poolMb, sizeof(poolMb));
-    if (poolMb > 256u) poolMb = 256u;
+    if (poolMb > 512u) poolMb = 512u;
     if (gEnv.ready && poolMb >= 2u) {
         const uint64_t targetBytes = static_cast<uint64_t>(poolMb) * 1024ULL * 1024ULL;
         const uint64_t candSizes[6] = {

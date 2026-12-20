@@ -22,6 +22,11 @@ LOGFILE="/tmp/uke-linux-vm.log"
 GUEST_IP="10.0.2.15"
 MEM_MB="${UKE_LINUX_MEM_MB:-64}"
 CPUS="${UKE_LINUX_CPUS:-2}"
+SHARE_DIR="${UKE_LINUX_SHARE:-/Users/Shared}"
+SHARE_ARGS=""
+if [ -n "$SHARE_DIR" ] && [ "$SHARE_DIR" != "none" ] && [ -d "$SHARE_DIR" ]; then
+    SHARE_ARGS="--share ${SHARE_DIR}:hostshare"
+fi
 
 SSH_OPTS="-i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=2 -o BatchMode=yes"
 
@@ -44,7 +49,7 @@ start_daemon() {
     NOW_EPOCH="$(date +%s)"
     nohup "$VMM" linux "$IMG" \
         --mem-mb "$MEM_MB" --cpus "$CPUS" \
-        --disk "$DISK" --net \
+        --disk "$DISK" --net $SHARE_ARGS \
         --cmdline "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 root=/dev/vda rw init=/sbin/uke-init uke.daemon=1 uke_epoch=${NOW_EPOCH}" \
         >"$LOGFILE" 2>&1 </dev/null &
     echo "$!" > "$PIDFILE"
@@ -108,7 +113,7 @@ case "${1:-}" in
         NOW_EPOCH="$(date +%s)"
         exec "$VMM" linux "$IMG" \
             --mem-mb "$MEM_MB" --cpus "$CPUS" \
-            --disk "$DISK" --net \
+            --disk "$DISK" --net $SHARE_ARGS \
             --cmdline "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 root=/dev/vda rw init=/sbin/uke-init uke_epoch=${NOW_EPOCH}" \
             "$@"
         ;;

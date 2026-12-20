@@ -21,6 +21,7 @@
 #include "uke_hv.h"
 #include "virtio_blk.h"
 #include "virtio_net.h"
+#include "virtio_9p.h"
 
 #define PL011_BASE 0x09000000ULL
 #define PL011_SIZE 0x1000ULL
@@ -314,11 +315,11 @@ static size_t build_linux_fdt(uint8_t *out, size_t max_len,
                               uint64_t shm_ipa, uint64_t shm_size,
                               uint64_t initrd_start, uint64_t initrd_end,
                               const char *bootargs,
-                              uint32_t ncpus, int has_disk, int has_net) {
+                              uint32_t ncpus, int has_disk, int has_net, int has_9p) {
     if (max_len < 4096) return 0;
     if (ncpus < 1u) ncpus = 1u;
     if (ncpus > UKE_GUNYAH_MAX_VCPUS) ncpus = UKE_GUNYAH_MAX_VCPUS;
-    int has_virtio = (has_disk || has_net) ? 1 : 0;
+    int has_virtio = (has_disk || has_net || has_9p) ? 1 : 0;
     memset(out, 0, max_len);
     fdt_builder_t b = {out, 56u, max_len, {0}, 0};
 
@@ -411,6 +412,20 @@ static size_t build_linux_fdt(uint8_t *out, size_t max_len,
             fdt_end(&b);
         }
 
+        if (has_9p) {
+            fdt_begin(&b, "virtio_mmio@a000400");
+                fdt_prop_str(&b, "compatible", "virtio,mmio");
+                fdt_prop_reg2x2(&b, "reg", UKE_VIRTIO_9P_BASE, UKE_VIRTIO_9P_SIZE);
+                uint8_t pirq[12];
+                wr_be32(pirq + 0, 0u);                   // GIC_SPI
+                wr_be32(pirq + 4, UKE_VIRTIO_9P_SPI);    // SPI 18
+                wr_be32(pirq + 8, 1u);                   // IRQ_TYPE_EDGE_RISING
+                fdt_prop(&b, "interrupts", pirq, sizeof(pirq));
+                fdt_prop_u32(&b, "memory-region", 2u);
+                fdt_prop(&b, "dma-coherent", NULL, 0);
+            fdt_end(&b);
+        }
+
         fdt_begin(&b, "gunyah-vm-config");
             fdt_prop_str(&b, "image-name", "uke-linux");
             fdt_prop_str(&b, "vm-type", "aarch64-guest");
@@ -461,6 +476,20 @@ static size_t build_linux_fdt(uint8_t *out, size_t max_len,
                             wr_be32(nbirq + 4, UKE_VIRTIO_NET_SPI);
                             wr_be32(nbirq + 8, 1u);
                             fdt_prop(&b, "interrupts", nbirq, sizeof(nbirq));
+                        fdt_end(&b);
+                    }
+                    if (has_9p) {
+                        fdt_begin(&b, "bell-12");
+                            fdt_prop_str(&b, "vdevice-type", "doorbell");
+                            fdt_prop_str(&b, "generate", "/hypervisor/bell-12");
+                            fdt_prop_u32(&b, "label", UKE_VIRTIO_9P_BELL_LABEL);
+                            fdt_prop(&b, "peer-default", NULL, 0);
+                            fdt_prop(&b, "source-can-clear", NULL, 0);
+                            uint8_t pbirq[12];
+                            wr_be32(pbirq + 0, 0u);
+                            wr_be32(pbirq + 4, UKE_VIRTIO_9P_SPI);
+                            wr_be32(pbirq + 8, 1u);
+                            fdt_prop(&b, "interrupts", pbirq, sizeof(pbirq));
                         fdt_end(&b);
                     }
                 fdt_end(&b);
@@ -575,19 +604,22 @@ static uint8_t *read_file_all(const char *path, size_t *sz_out) {
 typedef struct {
     uke_hv_vm_t         *vm;
     pl011_t              uart;
-    uke_virtio_blk_dev_t blk;
-    uke_virtio_net_dev_t net;
-    pthread_mutex_t      mmio_lock;
-    uint32_t             ncpus;
-    int                  interactive;
-    int                  verbose_mmio;
-    int                  has_doorbell;
-    uint64_t             max_iters;
-    volatile int         stop_all;
-    uint64_t             doorbell_irqs;
-    uint64_t             doorbell_errs;
-    uint64_t             net_irqs;
-    uint64_t             net_irq_errs;
+    uke_virtio_blk_dev_t  blk;
+    uke_virtio_net_dev_t  net;
+    uke_virtio_9p_dev_t  *p9;
+    pthread_mutex_t       mmio_lock;
+    uint32_t              ncpus;
+    int                   interactive;
+    int                   verbose_mmio;
+    int                   has_doorbell;
+    uint64_t              max_iters;
+    volatile int          stop_all;
+    uint64_t              doorbell_irqs;
+    uint64_t              doorbell_errs;
+    uint64_t              net_irqs;
+    uint64_t              net_irq_errs;
+    uint64_t              p9_irqs;
+    uint64_t              p9_irq_errs;
 } vmm_rt_t;
 
 typedef struct {
@@ -620,6 +652,17 @@ static void vnet_raise_irq(void *ctx) {
                                             1ULL, &herr);
     if (kr == KERN_SUCCESS && herr == 0) rt->net_irqs++;
     else rt->net_irq_errs++;
+}
+
+static void v9p_raise_irq(void *ctx) {
+    vmm_rt_t *rt = (vmm_rt_t *)ctx;
+    if (!rt || !rt->vm || !rt->has_doorbell) return;
+    int64_t herr = 0;
+    kern_return_t kr = uke_hv_doorbell_ring(rt->vm,
+                                            UKE_GUNYAH_BELL_BY_LABEL_BIT | UKE_VIRTIO_9P_BELL_LABEL,
+                                            1ULL, &herr);
+    if (kr == KERN_SUCCESS && herr == 0) rt->p9_irqs++;
+    else rt->p9_irq_errs++;
 }
 
 static void *vnet_rx_thread_main(void *arg) {
@@ -675,6 +718,9 @@ static void *vcpu_worker_main(void *arg) {
             } else if (rt->net.active && addr >= UKE_VIRTIO_NET_BASE &&
                        addr < UKE_VIRTIO_NET_BASE + UKE_VIRTIO_NET_SIZE) {
                 uke_vnet_mmio_write(&rt->net, addr - UKE_VIRTIO_NET_BASE, sz, val);
+            } else if (rt->p9 && rt->p9->active && addr >= UKE_VIRTIO_9P_BASE &&
+                       addr < UKE_VIRTIO_9P_BASE + UKE_VIRTIO_9P_SIZE) {
+                uke_v9p_mmio_write(rt->p9, addr - UKE_VIRTIO_9P_BASE, sz, val);
             } else if (rt->interactive && addr >= PL011_BASE && addr < PL011_BASE + 0x100ULL) {
                 uart8250_write(&rt->uart, (addr - PL011_BASE) >> 2, val);
             } else if (addr >= PL011_BASE && addr < PL011_BASE + PL011_SIZE) {
@@ -695,6 +741,9 @@ static void *vcpu_worker_main(void *arg) {
             } else if (rt->net.active && addr >= UKE_VIRTIO_NET_BASE &&
                        addr < UKE_VIRTIO_NET_BASE + UKE_VIRTIO_NET_SIZE) {
                 rval = uke_vnet_mmio_read(&rt->net, addr - UKE_VIRTIO_NET_BASE, sz);
+            } else if (rt->p9 && rt->p9->active && addr >= UKE_VIRTIO_9P_BASE &&
+                       addr < UKE_VIRTIO_9P_BASE + UKE_VIRTIO_9P_SIZE) {
+                rval = uke_v9p_mmio_read(rt->p9, addr - UKE_VIRTIO_9P_BASE, sz);
             } else if (rt->interactive && addr >= PL011_BASE && addr < PL011_BASE + 0x100ULL) {
                 rval = uart8250_read(&rt->uart, (addr - PL011_BASE) >> 2);
             } else if (addr >= PL011_BASE && addr < PL011_BASE + PL011_SIZE) {
@@ -737,7 +786,8 @@ static void *vcpu_worker_main(void *arg) {
 }
 
 static int run_vcpu_loop(uke_hv_vm_t *vm, uint64_t max_iters, int interactive, int verbose_mmio,
-                         uint32_t ncpus, const char *disk_path, int enable_net, int has_doorbell) {
+                         uint32_t ncpus, const char *disk_path, int enable_net,
+                         const char *share_dir, const char *share_tag, int has_doorbell) {
     vmm_rt_t rt;
     memset(&rt, 0, sizeof(rt));
     rt.vm = vm;
@@ -781,6 +831,20 @@ static int run_vcpu_loop(uke_hv_vm_t *vm, uint64_t max_iters, int interactive, i
             fflush(stdout);
             pthread_create(&net_tid, NULL, vnet_rx_thread_main, &rt);
             net_thread_started = 1;
+        }
+    }
+
+    if (share_dir && share_dir[0]) {
+        rt.p9 = (uke_virtio_9p_dev_t *)calloc(1, sizeof(*rt.p9));
+        if (!rt.p9 || uke_v9p_init(rt.p9, share_dir, share_tag, dma_va, dma_ipa, dma_size,
+                                   v9p_raise_irq, &rt) != 0) {
+            fprintf(stderr, "uke-vmm: warning: virtio-9p failed to open host dir %s\n", share_dir);
+            free(rt.p9);
+            rt.p9 = NULL;
+        } else {
+            printf("    virtio-9p attached: %s (tag=%s, doorbell=%d)\n",
+                   rt.p9->root_dir, rt.p9->tag, has_doorbell);
+            fflush(stdout);
         }
     }
 
@@ -840,6 +904,17 @@ static int run_vcpu_loop(uke_hv_vm_t *vm, uint64_t max_iters, int interactive, i
                (unsigned long long)rt.net_irqs, (unsigned long long)rt.net_irq_errs);
         uke_vnet_close(&rt.net);
     }
+    if (rt.p9) {
+        if (rt.p9->active) {
+            printf("    virtio-9p stats: reqs=%llu reads=%llu writes=%llu errs=%llu p9_irqs=%llu p9_irq_errs=%llu\n",
+                   (unsigned long long)rt.p9->stat_reqs, (unsigned long long)rt.p9->stat_reads,
+                   (unsigned long long)rt.p9->stat_writes, (unsigned long long)rt.p9->stat_errs,
+                   (unsigned long long)rt.p9_irqs, (unsigned long long)rt.p9_irq_errs);
+            uke_v9p_close(rt.p9);
+        }
+        free(rt.p9);
+        rt.p9 = NULL;
+    }
     pthread_mutex_destroy(&rt.mmio_lock);
     return (workers[0].last_kr == KERN_SUCCESS) ? 0 : 1;
 }
@@ -849,14 +924,17 @@ static int run_payload(const void *payload, size_t payload_len,
                        const void *initrd, size_t initrd_len,
                        const char *bootargs,
                        uint64_t mem_mb, uint64_t shm_bytes_req, uint32_t ncpus,
-                       const char *disk_path, int enable_net, uint64_t max_iters,
+                       const char *disk_path, int enable_net,
+                       const char *share_dir, const char *share_tag,
+                       uint64_t max_iters,
                        int is_linux, int verbose_mmio) {
     uke_hv_vm_t vm;
     uint8_t *auto_fdt = NULL;
     int has_disk = (disk_path && disk_path[0]) ? 1 : 0;
+    int has_9p   = (share_dir && share_dir[0]) ? 1 : 0;
     uint64_t ram_bytes = mem_mb * 1024ULL * 1024ULL;
     uint64_t shm_bytes = (shm_bytes_req > 0) ? shm_bytes_req
-                                             : ((has_disk || enable_net) ? (512ULL * 1024ULL) : UKE_GUNYAH_DEFAULT_SHM_SIZE);
+                                             : ((has_disk || enable_net || has_9p) ? (512ULL * 1024ULL) : UKE_GUNYAH_DEFAULT_SHM_SIZE);
     kern_return_t kr = uke_hv_vm_create(&vm, ram_bytes, shm_bytes,
                                         UKE_GUNYAH_DEFAULT_IPA_BASE);
     if (kr != KERN_SUCCESS) {
@@ -921,7 +999,7 @@ static int run_payload(const void *payload, size_t payload_len,
             dtb_len = build_linux_fdt(auto_fdt, 0x10000u, vm.ipa_base, vm.ram_size,
                                       vm.shm_ipa, vm.shm_size,
                                       initrd_start, initrd_end, bootargs,
-                                      ncpus, has_disk, enable_net);
+                                      ncpus, has_disk, enable_net, has_9p);
             dtb = auto_fdt;
         }
         kr = uke_hv_vm_load(&vm, dtb_off, dtb, dtb_len);
@@ -968,7 +1046,7 @@ static int run_payload(const void *payload, size_t payload_len,
 
     run_vcpu_loop(&vm, max_iters, is_linux, verbose_mmio,
                   (ncpus < actual_vcpus) ? ncpus : actual_vcpus,
-                  disk_path, enable_net, has_doorbell);
+                  disk_path, enable_net, share_dir, share_tag, has_doorbell);
 
     if (!is_linux && vm.shm_va) {
         __sync_synchronize();
@@ -1000,7 +1078,7 @@ int main(int argc, char **argv) {
         return cmd_info();
     }
     if (strcmp(argv[1], "selftest") == 0) {
-        return run_payload(kSelftestStub, sizeof(kSelftestStub), NULL, 0, NULL, 0, NULL, 2, 0, 1, NULL, 0, 32, 0, 0);
+        return run_payload(kSelftestStub, sizeof(kSelftestStub), NULL, 0, NULL, 0, NULL, 2, 0, 1, NULL, 0, NULL, NULL, 32, 0, 0);
     }
     if ((strcmp(argv[1], "run") == 0 || strcmp(argv[1], "linux") == 0) && argc >= 3) {
         int is_linux = (strcmp(argv[1], "linux") == 0);
@@ -1008,6 +1086,10 @@ int main(int argc, char **argv) {
         const char *dtb_path = NULL;
         const char *initrd_path = NULL;
         const char *disk_path = NULL;
+        const char *share_dir = NULL;
+        const char *share_tag = "hostshare";
+        char share_dir_buf[PATH_MAX];
+        char share_tag_buf[64];
         const char *cmdline = "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 rdinit=/init";
         uint64_t mem_mb = is_linux ? 64 : 2;
         uint64_t shm_bytes_req = 0;
@@ -1029,6 +1111,20 @@ int main(int argc, char **argv) {
                 disk_path = argv[++i];
             } else if (strcmp(argv[i], "--net") == 0) {
                 enable_net = 1;
+            } else if (strcmp(argv[i], "--share") == 0 && i + 1 < argc) {
+                const char *spec = argv[++i];
+                const char *colon = strchr(spec, ':');
+                if (colon && colon[1]) {
+                    size_t dlen = (size_t)(colon - spec);
+                    if (dlen >= sizeof(share_dir_buf)) dlen = sizeof(share_dir_buf) - 1;
+                    memcpy(share_dir_buf, spec, dlen);
+                    share_dir_buf[dlen] = '\0';
+                    snprintf(share_tag_buf, sizeof(share_tag_buf), "%s", colon + 1);
+                    share_dir = share_dir_buf;
+                    share_tag = share_tag_buf;
+                } else {
+                    share_dir = spec;
+                }
             } else if (strcmp(argv[i], "--dtb") == 0 && i + 1 < argc) {
                 dtb_path = argv[++i];
             } else if (strcmp(argv[i], "--initrd") == 0 && i + 1 < argc) {
@@ -1050,7 +1146,8 @@ int main(int argc, char **argv) {
         if (initrd_path && !rd) { fprintf(stderr, "uke-vmm: cannot read %s\n", initrd_path); free(img); free(dtb); return 1; }
 
         int rc = run_payload(img, img_len, dtb, dtb_len, rd, rd_len, cmdline,
-                             mem_mb, shm_bytes_req, ncpus, disk_path, enable_net, max_iters, is_linux, verbose_mmio);
+                             mem_mb, shm_bytes_req, ncpus, disk_path, enable_net,
+                             share_dir, share_tag, max_iters, is_linux, verbose_mmio);
         free(img); free(dtb); free(rd);
         return rc;
     }
@@ -1059,7 +1156,7 @@ int main(int argc, char **argv) {
             "  %s info\n"
             "  %s selftest\n"
             "  %s run <payload.bin> [--mem-mb N] [--dtb file.dtb] [--iters N]\n"
-            "  %s linux <Image> [--initrd initramfs.cpio.gz] [--mem-mb 64..512] [--cpus 1..4] [--disk rootfs.img] [--net] [--shm-kb N | --shm-mb N] [--cmdline \"...\"]\n",
+            "  %s linux <Image> [--initrd initramfs.cpio.gz] [--mem-mb 64..512] [--cpus 1..4] [--disk rootfs.img] [--net] [--share dir[:tag]] [--shm-kb N | --shm-mb N] [--cmdline \"...\"]\n",
             argv[0], argv[0], argv[0], argv[0]);
     return 1;
 }

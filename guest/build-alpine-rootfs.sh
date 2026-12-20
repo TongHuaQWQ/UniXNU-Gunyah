@@ -86,10 +86,12 @@ export TERM=xterm-256color
 mount -t proc proc /proc 2>/dev/null || true
 mount -t sysfs sysfs /sys 2>/dev/null || true
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-mkdir -p /dev/pts /dev/shm /run /tmp /mnt /etc/dropbear
+mkdir -p /dev/pts /dev/shm /run /tmp /mnt /mnt/mac /etc/dropbear
 mount -t devpts devpts /dev/pts 2>/dev/null || true
 mount -t tmpfs tmpfs /run 2>/dev/null || true
 mount -t tmpfs tmpfs /tmp 2>/dev/null || true
+mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null || true
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=65536 hostshare /mnt/mac 2>/dev/null || true
 mount -o remount,rw / 2>/dev/null || true
 hostname -F /etc/hostname 2>/dev/null || hostname uke-alpine
 

@@ -40,6 +40,8 @@ test: $(BUILD)
 	$(BUILD)/test_virtio_blk
 	$(CC) $(SANFLAGS) -Ivmm tests/test_virtio_net.c -o $(BUILD)/test_virtio_net
 	$(BUILD)/test_virtio_net
+	$(CC) $(SANFLAGS) -Ivmm tests/test_virtio_9p.c -o $(BUILD)/test_virtio_9p
+	$(BUILD)/test_virtio_9p
 	$(CC) $(SANFLAGS) -DGUNYAH_HV_MOCK_BACKEND=1 -Ihv-compat \
 		hv-compat/GunyahHV.c tests/test_hv_compat.c -o $(BUILD)/test_hv_compat
 	$(BUILD)/test_hv_compat

@@ -329,14 +329,14 @@ static inline void uke_vblk_process_queue(uke_virtio_blk_dev_t *d) {
 static inline uint32_t uke_vblk_read_cfg(const uke_virtio_blk_dev_t *d, uint32_t off) {
     // virtio_blk_config layout:
     // +0x00: uint64_t capacity (512B sectors)
-    // +0x08: uint32_t size_max (65536)
-    // +0x0c: uint32_t seg_max  (64)
+    // +0x08: uint32_t size_max (8192 — keeps each DMA segment <= 4 swiotlb slots in 256 KiB pool)
+    // +0x0c: uint32_t seg_max  (4)
     // +0x14: uint32_t blk_size (512)
     uint8_t cfg[32];
     memset(cfg, 0, sizeof(cfg));
     uint64_t cap = d->capacity_sectors;
-    uint32_t size_max = 65536u;
-    uint32_t seg_max  = 64u;
+    uint32_t size_max = 8192u;
+    uint32_t seg_max  = 4u;
     uint32_t blk_size = 512u;
     memcpy(cfg + 0x00, &cap, 8);
     memcpy(cfg + 0x08, &size_max, 4);

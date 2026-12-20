@@ -8,8 +8,8 @@
 
 1. **L2 · XNU 内核控制面（`kext/`）**：`UkeGunyahService` IOUserClient 与 EL2/RM/SCM 驱动（支持 4 vCPU SMP、`MEM_APPEND` 最高 512 MiB 内存、多路硬件 Doorbell 中断注入、零泄漏回收），通过 `gunyah-probe=1` 按需开启。
 2. **L3 · macOS 直接调用兼容库（`hv-compat/libGunyahHV.dylib`）**：提供 Darwin Hypervisor 风格 C API（`hv_vm_create` / `hv_vm_map` / `hv_vcpu_create` / `hv_vcpu_run` / `hv_vm_destroy`）及 Gunyah Proxy-VM 扩展接口（`gh_hv_get_caps` / `gh_hv_set_dtb` / `gh_hv_get_shm` / `gh_hv_ring_doorbell`），原生程序可直接链接调起 EL2 硬件虚拟化，无需直接操作 IOKit。
-3. **L4 · 用户态 VMM 与 VirtIO 协议栈（`vmm/`）**：`uke-vmm` 内置 VirtIO-MMIO v2 `virtio-blk`（基于 `restricted-dma-pool` 的持久化 ext4，Doorbell SPI 16）、`virtio-net`（`utun` + `pfctl` NAT，Doorbell SPI 17）及免串口一键启动器 `uke-linux`。
-4. **L5 · 可复现 Guest 构建配方（`guest/`）**：5.6 MiB 极简 ARM64 Linux 6.12 配置片段（内建 `CONFIG_DMA_RESTRICTED_POOL=y`）与 256 MiB 持久化 Alpine 根镜像构建脚本。
+3. **L4 · 用户态 VMM 与 VirtIO 协议栈（`vmm/`）**：`uke-vmm` 内置 VirtIO-MMIO v2 `virtio-blk`（基于 `restricted-dma-pool` 的持久化 ext4，Doorbell SPI 16）、`virtio-net`（`utun` + `pfctl` NAT，Doorbell SPI 17）、`virtio-9p`（9P2000.L 宿主机目录直通 `--share <dir>[:tag]`，Doorbell SPI 18）及免串口一键启动器 `uke-linux`。
+4. **L5 · 可复现 Guest 构建配方（`guest/`）**：6.5 MiB ARM64 Linux 6.12 配置片段（内建 `CONFIG_DMA_RESTRICTED_POOL=y`、`9P_FS`、`NET_9P_VIRTIO` 及容器所需的 namespaces / cgroups / overlayfs / veth / bridge / netfilter）与 256 MiB 持久化 Alpine 根镜像构建脚本。
 
 ## 全栈架构
 
@@ -18,10 +18,10 @@
 | L5 · Guest OS（Alpine Linux 6.12 ARM64，4 KiB 页，持久化 ext4）              |
 |      root=/dev/vda rw · 双核 SMP · eth0 (10.0.2.15/24) · dropbear SSH       |
 +-----------------------------------------------------------------------------+
-                       ^ MMIO Trap + 硬件 Doorbell 中断 (SPI 16 / SPI 17)
+                       ^ MMIO Trap + 硬件 Doorbell 中断 (SPI 16 / 17 / 18)
 +-----------------------------------------------------------------------------+
-| L4 · 用户态 VMM（vmm/uke-vmm.c + virtio_blk.h + virtio_net.h）               |
-|      vmm/uke-linux：后台静默起 VM + 自动免密 SSH 原生终端                     |
+| L4 · 用户态 VMM（vmm/uke-vmm.c + virtio_{blk,net,9p}.h）                     |
+|      vmm/uke-linux：后台静默起 VM + 免密 SSH 终端 + /mnt/mac 9P 共享目录      |
 +-----------------------------------------------------------------------------+
                        ^ 直接调用 C API (hv_vm_*/hv_vcpu_* + gh_hv_*)
 +-----------------------------------------------------------------------------+

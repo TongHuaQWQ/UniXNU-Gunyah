@@ -8,8 +8,8 @@ Full-stack **Qualcomm Gunyah EL2 hardware virtualization** for **macOS on UniXNU
 
 1. **L2 · XNU Kernel Control Plane (`kext/`)** — `UkeGunyahService` IOUserClient + EL2/RM/SCM driver (SMP up to 4 vCPUs, `MEM_APPEND` up to 512 MiB, multi-doorbell hardware vIRQ injection, zero-leak teardown). Opt-in via `gunyah-probe=1`.
 2. **L3 · Direct-Call Hypervisor Library (`hv-compat/libGunyahHV.dylib`)** — Darwin Hypervisor-style C API (`hv_vm_create`, `hv_vm_map`, `hv_vcpu_create`, `hv_vcpu_run`, `hv_vm_destroy`) + Gunyah Proxy-VM extensions (`gh_hv_get_caps`, `gh_hv_set_dtb`, `gh_hv_get_shm`, `gh_hv_ring_doorbell`) so native macOS apps can invoke Gunyah EL2 directly without touching IOKit.
-3. **L4 · Userspace VMM & VirtIO Stack (`vmm/`)** — `uke-vmm` with VirtIO-MMIO v2 `virtio-blk` (persistent ext4 over `restricted-dma-pool`, Doorbell SPI 16) + `virtio-net` (`utun` + `pfctl` NAT, Doorbell SPI 17) + headless SSH launcher `uke-linux`.
-4. **L5 · Reproducible Guest Recipes (`guest/`)** — Minimal 5.6 MiB ARM64 Linux 6.12 config fragment (`CONFIG_DMA_RESTRICTED_POOL=y`) and 256 MiB persistent Alpine rootfs builder.
+3. **L4 · Userspace VMM & VirtIO Stack (`vmm/`)** — `uke-vmm` with VirtIO-MMIO v2 `virtio-blk` (persistent ext4 over `restricted-dma-pool`, Doorbell SPI 16) + `virtio-net` (`utun` + `pfctl` NAT, Doorbell SPI 17) + `virtio-9p` (9P2000.L host directory sharing via `--share <dir>[:tag]`, Doorbell SPI 18) + headless SSH launcher `uke-linux`.
+4. **L5 · Reproducible Guest Recipes (`guest/`)** — 6.5 MiB ARM64 Linux 6.12 config fragment (`CONFIG_DMA_RESTRICTED_POOL=y`, `CONFIG_9P_FS=y`, `CONFIG_NET_9P_VIRTIO=y`, plus container namespaces/cgroups/overlayfs/veth/bridge/netfilter) and 256 MiB persistent Alpine rootfs builder.
 
 ## Architecture
 
@@ -18,10 +18,10 @@ Full-stack **Qualcomm Gunyah EL2 hardware virtualization** for **macOS on UniXNU
 | L5 · Guest OS (Alpine Linux 6.12 ARM64, 4 KiB pages, persistent ext4)       |
 |      root=/dev/vda rw · 2 vCPUs SMP · eth0 (10.0.2.15/24) · dropbear SSH    |
 +-----------------------------------------------------------------------------+
-                       ^ MMIO Trap + Hardware Doorbell vIRQ (SPI 16 / SPI 17)
+                       ^ MMIO Trap + Hardware Doorbell vIRQ (SPI 16 / 17 / 18)
 +-----------------------------------------------------------------------------+
-| L4 · Userspace VMM (vmm/uke-vmm.c + virtio_blk.h + virtio_net.h)            |
-|      vmm/uke-linux: headless background VM + passwordless SSH native TTY    |
+| L4 · Userspace VMM (vmm/uke-vmm.c + virtio_{blk,net,9p}.h)                  |
+|      vmm/uke-linux: headless background VM + SSH TTY + /mnt/mac 9P share    |
 +-----------------------------------------------------------------------------+
                        ^ Direct C API (hv_vm_*/hv_vcpu_* + gh_hv_*)
 +-----------------------------------------------------------------------------+

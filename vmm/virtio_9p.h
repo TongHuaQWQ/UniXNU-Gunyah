@@ -286,7 +286,7 @@ static inline uint32_t uke_v9p_err_resp(uint8_t *resp, uint16_t tag, int host_er
 static inline uint32_t uke_v9p_handle_msg(uke_virtio_9p_dev_t *d,
                                           const uint8_t *req, uint32_t req_len,
                                           uint8_t *resp, uint32_t resp_cap) {
-    if (req_len < 7u || resp_cap < 16u) return 0u;
+    if (req_len < 7u || resp_cap < 7u) return 0u;
     uint8_t  type = req[4];
     uint16_t tag  = uke_v9p_rd16(req + 5);
     const uint8_t *p = req + 7;
@@ -383,9 +383,9 @@ static inline uint32_t uke_v9p_handle_msg(uke_virtio_9p_dev_t *d,
                 return uke_v9p_err_resp(resp, tag, ENAMETOOLONG);
             struct stat st;
             if (lstat(full, &st) != 0) return uke_v9p_err_resp(resp, tag, errno);
-            uint32_t rlen = 7u + 152u;
+            uint32_t rlen = 7u + 153u;
             if (rlen > resp_cap) return uke_v9p_err_resp(resp, tag, EIO);
-            memset(resp + 7, 0, 152u);
+            memset(resp + 7, 0, 153u);
             uke_v9p_wr32(resp, rlen);
             resp[4] = P9_RGETATTR;
             uke_v9p_wr16(resp + 5, tag);
@@ -551,18 +551,16 @@ static inline uint32_t uke_v9p_handle_msg(uke_virtio_9p_dev_t *d,
             if (!f || !f->dir) return uke_v9p_err_resp(resp, tag, EBADF);
             uint32_t max_data = (resp_cap > 11u) ? (resp_cap - 11u) : 0u;
             if (count > max_data) count = max_data;
-            if (off == 0) rewinddir(f->dir);
-            else seekdir(f->dir, (long)off);
+            rewinddir(f->dir);
+            uint64_t idx = 0;
             uint32_t pos = 0;
             struct dirent *de;
             while ((de = readdir(f->dir)) != NULL) {
+                idx++;
+                if (idx <= off) continue;
                 uint16_t nlen = (uint16_t)strlen(de->d_name);
                 uint32_t ent_sz = 13u + 8u + 1u + 2u + nlen;
-                if (pos + ent_sz > count) {
-                    // Rewind one step if possible via telldir? We record offset AFTER readdir:
-                    break;
-                }
-                long next_off = telldir(f->dir);
+                if (pos + ent_sz > count) break;
                 char erel[PATH_MAX], efull[PATH_MAX];
                 struct stat st;
                 memset(&st, 0, sizeof(st));
@@ -573,7 +571,7 @@ static inline uint32_t uke_v9p_handle_msg(uke_virtio_9p_dev_t *d,
                 }
                 uint8_t *dst = resp + 11u + pos;
                 uke_v9p_wr_qid(dst, &st);
-                uke_v9p_wr64(dst + 13, (uint64_t)(next_off > 0 ? next_off : (long)(off + pos + ent_sz)));
+                uke_v9p_wr64(dst + 13, idx);
                 dst[21] = (uint8_t)de->d_type;
                 uke_v9p_wr16(dst + 22, nlen);
                 memcpy(dst + 24, de->d_name, nlen);
@@ -653,13 +651,15 @@ static inline uint32_t uke_v9p_handle_msg(uke_virtio_9p_dev_t *d,
         case P9_TSTATFS: {
             struct statvfs sv;
             if (statvfs(d->root_dir, &sv) != 0) return uke_v9p_err_resp(resp, tag, errno);
-            uint32_t rlen = 7u + 64u;
-            memset(resp + 7, 0, 64u);
+            uint32_t rlen = 7u + 60u;
+            if (rlen > resp_cap) return uke_v9p_err_resp(resp, tag, EIO);
+            memset(resp + 7, 0, 60u);
             uke_v9p_wr32(resp, rlen);
             resp[4] = P9_RSTATFS;
             uke_v9p_wr16(resp + 5, tag);
             uke_v9p_wr32(resp + 7,  0x01021997u); // V9FS_MAGIC
-            uke_v9p_wr32(resp + 11, (uint32_t)(sv.f_bsize ? sv.f_bsize : 4096));
+            uint32_t bsz = (uint32_t)(sv.f_frsize ? sv.f_frsize : (sv.f_bsize ? sv.f_bsize : 4096));
+            uke_v9p_wr32(resp + 11, bsz);
             uke_v9p_wr64(resp + 15, (uint64_t)sv.f_blocks);
             uke_v9p_wr64(resp + 23, (uint64_t)sv.f_bfree);
             uke_v9p_wr64(resp + 31, (uint64_t)sv.f_bavail);

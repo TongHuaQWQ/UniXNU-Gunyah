@@ -404,7 +404,7 @@ static size_t build_linux_fdt(uint8_t *out, size_t max_len,
                 fdt_prop_reg2x2(&b, "reg", UKE_VIRTIO_NET_BASE, UKE_VIRTIO_NET_SIZE);
                 uint8_t nirq[12];
                 wr_be32(nirq + 0, 0u);                   // GIC_SPI
-                wr_be32(nirq + 4, UKE_VIRTIO_NET_SPI);   // SPI 17
+                wr_be32(nirq + 4, UKE_VIRTIO_BLK_SPI);   // Shared VirtIO SPI 16 (IRQF_SHARED)
                 wr_be32(nirq + 8, 1u);                   // IRQ_TYPE_EDGE_RISING
                 fdt_prop(&b, "interrupts", nirq, sizeof(nirq));
                 fdt_prop_u32(&b, "memory-region", 2u);
@@ -418,7 +418,7 @@ static size_t build_linux_fdt(uint8_t *out, size_t max_len,
                 fdt_prop_reg2x2(&b, "reg", UKE_VIRTIO_9P_BASE, UKE_VIRTIO_9P_SIZE);
                 uint8_t pirq[12];
                 wr_be32(pirq + 0, 0u);                   // GIC_SPI
-                wr_be32(pirq + 4, UKE_VIRTIO_9P_SPI);    // SPI 18
+                wr_be32(pirq + 4, UKE_VIRTIO_BLK_SPI);   // Shared VirtIO SPI 16 (IRQF_SHARED)
                 wr_be32(pirq + 8, 1u);                   // IRQ_TYPE_EDGE_RISING
                 fdt_prop(&b, "interrupts", pirq, sizeof(pirq));
                 fdt_prop_u32(&b, "memory-region", 2u);
@@ -448,50 +448,22 @@ static size_t build_linux_fdt(uint8_t *out, size_t max_len,
                 fdt_prop_u32(&b, "sched-priority", 0xffffffffu);
             fdt_end(&b);
             if (has_virtio) {
+                // Single shared Doorbell (SPI 16) for all VirtIO-MMIO devices (IRQF_SHARED).
+                // Keeps total VM_GET_HYP_RESOURCES entries <= 5 (4 vCPUs + 1 bell = 236 B <= 240 B RM frame).
                 fdt_begin(&b, "vdevices");
                     fdt_prop_str(&b, "generate", "/hypervisor");
-                    if (has_disk) {
-                        fdt_begin(&b, "bell-10");
-                            fdt_prop_str(&b, "vdevice-type", "doorbell");
-                            fdt_prop_str(&b, "generate", "/hypervisor/bell-10");
-                            fdt_prop_u32(&b, "label", UKE_VIRTIO_BLK_BELL_LABEL);
-                            fdt_prop(&b, "peer-default", NULL, 0);
-                            fdt_prop(&b, "source-can-clear", NULL, 0);
-                            uint8_t birq[12];
-                            wr_be32(birq + 0, 0u);
-                            wr_be32(birq + 4, UKE_VIRTIO_BLK_SPI);
-                            wr_be32(birq + 8, 1u);
-                            fdt_prop(&b, "interrupts", birq, sizeof(birq));
-                        fdt_end(&b);
-                    }
-                    if (has_net) {
-                        fdt_begin(&b, "bell-11");
-                            fdt_prop_str(&b, "vdevice-type", "doorbell");
-                            fdt_prop_str(&b, "generate", "/hypervisor/bell-11");
-                            fdt_prop_u32(&b, "label", UKE_VIRTIO_NET_BELL_LABEL);
-                            fdt_prop(&b, "peer-default", NULL, 0);
-                            fdt_prop(&b, "source-can-clear", NULL, 0);
-                            uint8_t nbirq[12];
-                            wr_be32(nbirq + 0, 0u);
-                            wr_be32(nbirq + 4, UKE_VIRTIO_NET_SPI);
-                            wr_be32(nbirq + 8, 1u);
-                            fdt_prop(&b, "interrupts", nbirq, sizeof(nbirq));
-                        fdt_end(&b);
-                    }
-                    if (has_9p) {
-                        fdt_begin(&b, "bell-12");
-                            fdt_prop_str(&b, "vdevice-type", "doorbell");
-                            fdt_prop_str(&b, "generate", "/hypervisor/bell-12");
-                            fdt_prop_u32(&b, "label", UKE_VIRTIO_9P_BELL_LABEL);
-                            fdt_prop(&b, "peer-default", NULL, 0);
-                            fdt_prop(&b, "source-can-clear", NULL, 0);
-                            uint8_t pbirq[12];
-                            wr_be32(pbirq + 0, 0u);
-                            wr_be32(pbirq + 4, UKE_VIRTIO_9P_SPI);
-                            wr_be32(pbirq + 8, 1u);
-                            fdt_prop(&b, "interrupts", pbirq, sizeof(pbirq));
-                        fdt_end(&b);
-                    }
+                    fdt_begin(&b, "bell-10");
+                        fdt_prop_str(&b, "vdevice-type", "doorbell");
+                        fdt_prop_str(&b, "generate", "/hypervisor/bell-10");
+                        fdt_prop_u32(&b, "label", UKE_VIRTIO_BLK_BELL_LABEL);
+                        fdt_prop(&b, "peer-default", NULL, 0);
+                        fdt_prop(&b, "source-can-clear", NULL, 0);
+                        uint8_t birq[12];
+                        wr_be32(birq + 0, 0u);
+                        wr_be32(birq + 4, UKE_VIRTIO_BLK_SPI);
+                        wr_be32(birq + 8, 1u);
+                        fdt_prop(&b, "interrupts", birq, sizeof(birq));
+                    fdt_end(&b);
                 fdt_end(&b);
             }
         fdt_end(&b);
@@ -648,7 +620,7 @@ static void vnet_raise_irq(void *ctx) {
     if (!rt || !rt->vm || !rt->has_doorbell) return;
     int64_t herr = 0;
     kern_return_t kr = uke_hv_doorbell_ring(rt->vm,
-                                            UKE_GUNYAH_BELL_BY_LABEL_BIT | UKE_VIRTIO_NET_BELL_LABEL,
+                                            UKE_GUNYAH_BELL_BY_LABEL_BIT | UKE_VIRTIO_BLK_BELL_LABEL,
                                             1ULL, &herr);
     if (kr == KERN_SUCCESS && herr == 0) rt->net_irqs++;
     else rt->net_irq_errs++;
@@ -659,7 +631,7 @@ static void v9p_raise_irq(void *ctx) {
     if (!rt || !rt->vm || !rt->has_doorbell) return;
     int64_t herr = 0;
     kern_return_t kr = uke_hv_doorbell_ring(rt->vm,
-                                            UKE_GUNYAH_BELL_BY_LABEL_BIT | UKE_VIRTIO_9P_BELL_LABEL,
+                                            UKE_GUNYAH_BELL_BY_LABEL_BIT | UKE_VIRTIO_BLK_BELL_LABEL,
                                             1ULL, &herr);
     if (kr == KERN_SUCCESS && herr == 0) rt->p9_irqs++;
     else rt->p9_irq_errs++;
@@ -934,7 +906,7 @@ static int run_payload(const void *payload, size_t payload_len,
     int has_9p   = (share_dir && share_dir[0]) ? 1 : 0;
     uint64_t ram_bytes = mem_mb * 1024ULL * 1024ULL;
     uint64_t shm_bytes = (shm_bytes_req > 0) ? shm_bytes_req
-                                             : ((has_disk || enable_net || has_9p) ? (512ULL * 1024ULL) : UKE_GUNYAH_DEFAULT_SHM_SIZE);
+                                             : ((has_disk || enable_net || has_9p) ? (256ULL * 1024ULL) : UKE_GUNYAH_DEFAULT_SHM_SIZE);
     kern_return_t kr = uke_hv_vm_create(&vm, ram_bytes, shm_bytes,
                                         UKE_GUNYAH_DEFAULT_IPA_BASE);
     if (kr != KERN_SUCCESS) {

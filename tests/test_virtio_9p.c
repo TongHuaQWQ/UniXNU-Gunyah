@@ -152,13 +152,13 @@ int main(void) {
     uke_v9p_wr32(req, len); req[4] = P9_TGETATTR; uke_v9p_wr16(req + 5, 7);
     uke_v9p_wr32(req + 7, 2); uke_v9p_wr64(req + 11, 0x7ffULL);
     rl = submit_9p(d, shm, shm_ipa, &aidx, req, len, resp, sizeof(resp));
-    assert(resp[4] == P9_RGETATTR && uke_v9p_rd64(resp + 56) == mlen);
+    assert(rl == 160u && resp[4] == P9_RGETATTR && uke_v9p_rd64(resp + 56) == mlen);
 
     len = 7 + 4;
     uke_v9p_wr32(req, len); req[4] = P9_TSTATFS; uke_v9p_wr16(req + 5, 8);
     uke_v9p_wr32(req + 7, 1);
     rl = submit_9p(d, shm, shm_ipa, &aidx, req, len, resp, sizeof(resp));
-    assert(resp[4] == P9_RSTATFS && uke_v9p_rd32(resp + 7) == 0x01021997u);
+    assert(rl == 67u && resp[4] == P9_RSTATFS && uke_v9p_rd32(resp + 7) == 0x01021997u);
 
     // 8. TUNLINKAT "hello.txt" & rmdir "sub"
     len = 7 + 4 + 2 + 9 + 4;

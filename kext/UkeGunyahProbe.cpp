@@ -16,7 +16,7 @@
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
-#include "../kits/Sm7675Platform/remoteproc/Sm7675Scm.h"
+#include "Sm7675Scm.h"
 #include "UkeGunyahAbi.h"
 
 extern "C" void uke_gunyah_service_publish(void) __attribute__((weak_import));

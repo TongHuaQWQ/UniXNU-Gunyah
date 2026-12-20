@@ -1,84 +1,79 @@
 # UniXNU-Gunyah
 
-[English README](README.md)
+[English](README.md) | **简体中文**
 
-**面向高通骁龙平台 UniXNU (macOS) 的 Gunyah EL2 硬件虚拟化全栈项目** —— 提供 macOS 用户态 Hypervisor 动态库（`libUkeHypervisor.dylib`）、原生 VirtIO-MMIO v2 虚拟机监控器（`uke-vmm`）以及免串口原生终端启动器（`uke-linux`）。
+面向 **UniXNU macOS** 的**高通 Gunyah EL2 全栈硬件虚拟化方案**（已在小米平板 7 / `uke`，SM7675，16 KiB XNU 宿主运行 4 KiB ARM64 Linux 6.12 实机全绿验证）。纯开源（`BSD-2-Clause-Patent`），不含任何闭源二进制资产。
 
-> **真机实证平台**：Xiaomi Pad 7 / POCO Pad X1（`uke`，高通 SM7675 / 骁龙 7+ Gen 3，8 GB RAM）运行 **macOS 27.3（`26C5035r`，16 KiB XNU 宿主内核）**，承载 4 KiB ARM64 Linux 6.12 虚拟机。
+## 核心组件
 
----
+1. **L2 · XNU 内核控制面（`kext/`）**：`UkeGunyahService` IOUserClient 与 EL2/RM/SCM 驱动（支持 4 vCPU SMP、`MEM_APPEND` 最高 512 MiB 内存、多路硬件 Doorbell 中断注入、零泄漏回收），通过 `gunyah-probe=1` 按需开启。
+2. **L3 · macOS 直接调用兼容库（`hv-compat/libGunyahHV.dylib`）**：提供 Darwin Hypervisor 风格 C API（`hv_vm_create` / `hv_vm_map` / `hv_vcpu_create` / `hv_vcpu_run` / `hv_vm_destroy`）及 Gunyah Proxy-VM 扩展接口（`gh_hv_get_caps` / `gh_hv_set_dtb` / `gh_hv_get_shm` / `gh_hv_ring_doorbell`），原生程序可直接链接调起 EL2 硬件虚拟化，无需直接操作 IOKit。
+3. **L4 · 用户态 VMM 与 VirtIO 协议栈（`vmm/`）**：`uke-vmm` 内置 VirtIO-MMIO v2 `virtio-blk`（基于 `restricted-dma-pool` 的持久化 ext4，Doorbell SPI 16）、`virtio-net`（`utun` + `pfctl` NAT，Doorbell SPI 17）及免串口一键启动器 `uke-linux`。
+4. **L5 · 可复现 Guest 构建配方（`guest/`）**：5.6 MiB 极简 ARM64 Linux 6.12 配置片段（内建 `CONFIG_DMA_RESTRICTED_POOL=y`）与 256 MiB 持久化 Alpine 根镜像构建脚本。
 
-## 核心特性
+## 全栈架构
 
-- **打通 macOS 直接调用（`libUkeHypervisor.dylib`）**：提供清晰的 C ABI（`uke_hypervisor.h`）及 Apple `Hypervisor.framework` 风格兼容子集（`uke_hvf_*`）。C / C++ / Swift / Rust / Python `ctypes` / Go 均可直接 `-lUkeHypervisor` 或 `dlopen` 调起 Gunyah EL2 虚拟机，无需直接接触 IOKit。
-- **XNU 内核控制面（`kext/`）**：ABI v2 `UkeGunyahService` IOUserClient，支持多核 SMP（最高 4 vCPU）、`MEM_APPEND` 内存扩容（上限 512 MiB）、多路 Gunyah Doorbell 硬件中断注入与 100% 零泄漏回收（`mask=0x0 last_err=0`）。
-- **持久化块存储（`vmm/virtio_blk.h`）**：基于 Gunyah `MEM_SHARE`（`restricted-dma-pool`）+ Doorbell SPI 16 的 VirtIO-MMIO v2 磁盘。已真机实证免 `initramfs` 直挂 256 MiB ext4 Alpine 根文件系统并跨重启持久化读写。
-- **虚拟机联网（`vmm/virtio_net.h`）**：VirtIO-MMIO v2 网卡 + 内置网关 ARP 代理 + macOS `utun` / `pfctl` NAT（Doorbell SPI 17）。已真机实证 `ping bilibili.com`（`33.8 ms`，0% 丢包）与 `apk update`（25,265 个软件包）。
-- **免串口原生终端体验（`vmm/uke-linux`）**：后台静默拉起 VM（约 2 秒就绪）并自动免密 SSH 直连 `root@10.0.2.15`，支持全彩、窗口自动缩放、多窗口复用、`scp` 及自动落盘零泄漏关机。
+```text
++-----------------------------------------------------------------------------+
+| L5 · Guest OS（Alpine Linux 6.12 ARM64，4 KiB 页，持久化 ext4）              |
+|      root=/dev/vda rw · 双核 SMP · eth0 (10.0.2.15/24) · dropbear SSH       |
++-----------------------------------------------------------------------------+
+                       ^ MMIO Trap + 硬件 Doorbell 中断 (SPI 16 / SPI 17)
++-----------------------------------------------------------------------------+
+| L4 · 用户态 VMM（vmm/uke-vmm.c + virtio_blk.h + virtio_net.h）               |
+|      vmm/uke-linux：后台静默起 VM + 自动免密 SSH 原生终端                     |
++-----------------------------------------------------------------------------+
+                       ^ 直接调用 C API (hv_vm_*/hv_vcpu_* + gh_hv_*)
++-----------------------------------------------------------------------------+
+| L3 · libGunyahHV.dylib（hv-compat/GunyahHV.h, GunyahHV.c）                  |
+|      基于 IOKit UkeGunyahService 的 Darwin Hypervisor 风格 C ABI            |
++-----------------------------------------------------------------------------+
+                       ^ IOConnectCallScalarMethod / IOConnectMapMemory64
++-----------------------------------------------------------------------------+
+| L2 · XNU 16 KiB 内核驱动（kext/UkeGunyah{Abi.h,Probe.cpp,Service.cpp}）      |
+|      按需开启：gunyah-probe=1 · 独占 MEM_LEND 主 RAM + MEM_SHARE DMA 池      |
++-----------------------------------------------------------------------------+
+                       ^ HVC Hypercall + Gunyah RM RPC + QTEE SCM HYP_ASSIGN
++-----------------------------------------------------------------------------+
+| L1 · 高通 SM7675 Gunyah EL2 Hypervisor 与 Resource Manager 固件              |
++-----------------------------------------------------------------------------+
+```
 
----
+### SM7675 实机固件约束
 
-## 仓库目录
+* **主 RAM 必须为独占 `MEM_LEND`**：实机验证 SM7675 Gunyah RM 在 `VM_START` 阶段硬性拒绝将 `MEM_SHARE` 作为主镜像内存块（返回 `RM_ERROR_NORESOURCE`）。
+* **零拷贝 VirtIO DMA（`restricted-dma-pool`）**：另划独立 `MEM_SHARE` 窗口（默认 `512 KiB`）作为 `/reserved-memory`（严禁 `no-map` 且纳入 `/memory` 线性映射），由 Linux `CONFIG_DMA_RESTRICTED_POOL=y` 承接全部 VirtIO 队列与缓冲。
+* **TX 队列深度**：`virtio-net` 暴露 `UKE_VNET_Q_MAX = 32`（满足 `>= 2 + MAX_SKB_FRAGS = 19`），避免 Linux `NETDEV WATCHDOG` 发送超时。
+* **`libGunyahHV.dylib` 边界**：零售版 Gunyah 为 Proxy-VM 模型，初始 PC/DTB 由 RM 在 `VM_INIT` 阶段解析 FDT 设定；运行中任意寄存器修改（除 MMIO 读回写 `HV_REG_X0` 外）和动态 `hv_vm_unmap()` 返回 `HV_UNSUPPORTED`。
 
-| 目录 | 说明 |
-|---|---|
-| `kext/` | XNU 内核驱动（`UkeGunyahAbi.h`、`UkeGunyahProbe.cpp`、`UkeGunyahService.cpp`） |
-| `hypervisor/` | `libUkeHypervisor.dylib` 动态库源码与头文件（`uke_hypervisor.h`、`uke_hv.h`） |
-| `vmm/` | 原生 `uke-vmm.c`、`virtio_blk.h`、`virtio_net.h` 与 `uke-linux` 一键启动器 |
-| `guest/` | 精简 Linux 6.12 内核配置片段（开启 `CONFIG_DMA_RESTRICTED_POOL=y`） |
-| `tests/` | 宿主 ASan/UBSan VirtIO 单测 + 平板真机 `libUkeHypervisor.dylib` EL2 实测 |
-| `docs/` | [架构说明 (ARCHITECTURE.md)](docs/ARCHITECTURE.md) 与 [UniXNU Feed 接入指南 (UNIXNU-FEED.md)](docs/UNIXNU-FEED.md) |
+## 真机与 CI 实证
 
----
+* **`libGunyahHV.dylib` 直调自测**（SM7675，macOS 27.3 `exp16k-r11`）：
+  `hv_vcpu_run` 2 次循环正常关机（`HV_EXIT_REASON_POWERED_OFF`），SHM 读回 `magic=0xcafebabe1337c0de`、`msg=Hello from Gunyah EL1!`，`hv_vm_destroy: r=0x0`。
+* **持久化与联网**：免 `initramfs` 直挂 `root=/dev/vda rw`，2.03 秒到达 `UKE_DAEMON_READY`，跨重启 ext4 读写零错误，`ping bilibili.com` 0% 丢包（`33.8 ms`），`apk update` 刷新 `25,265` 个包，`VM destroyed: kr=0x0 mask=0x0 last_err=0`。
+* **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动在 Linux 跑全套 ASan/UBSan 单测（`test_virtio_blk`、`test_virtio_net`、`test_hv_compat`），并在 `macos-15` 原生编译产出 `libGunyahHV.dylib`、`hv_selftest`、`uke-vmm` 构建产物。
 
-## 快速上手（平板 macOS）
-
-### 1. 一键编译安装并真机自检
+## 快速上手
 
 ```sh
-sudo make install
-sudo make test-device
-```
-
-### 2. 从 macOS 直接调用 Gunyah EL2（C / Python）
-
-**C（`-lUkeHypervisor`）**：
-```c
-#include <uke_hypervisor.h>
-
-uke_hv_capabilities_t caps;
-uke_hv_get_capabilities(&caps);
-uke_hvf_vm_create(2 * 1024 * 1024, UKE_HV_DEFAULT_SHM_SIZE);
-```
-
-**Python（`ctypes`）**：
-```python
-import ctypes
-lib = ctypes.CDLL("/usr/local/lib/libUkeHypervisor.dylib")
-lib.uke_hv_version.restype = ctypes.c_char_p
-print(lib.uke_hv_version().decode())
-```
-
-### 3. 一键启动持久化联网 Alpine Linux（免串口）
-
-```sh
-uke-linux                 # 后台静默起 VM 并自动免密 SSH 进原生终端
-uke-linux exec "uname -a" # 直接在 Linux 中执行单条命令
-uke-linux status          # 查看后台 VM 状态
-uke-linux stop            # 自动 sync + 只读卸载 + 干净关机（零泄漏）
-uke-linux --console       # 保留传统串口控制台调试模式
-```
-
-### 4. 宿主单测（Linux / macOS）
-
-```sh
+# 1. 宿主 ASan/UBSan 单测（Linux / macOS）
 make test
+
+# 2. 在 macOS ARM64 上原生编译与安装
+make macos
+sudo make install
+sudo ./build/hv_selftest
+
+# 3. 免串口原生终端启动器
+uke-linux                  # 后台静默起 VM 并自动免密 SSH 进原生终端
+uke-linux exec "uname -a"  # 单条命令直跑
+uke-linux status           # 查看后台 VM 状态
+uke-linux stop             # 自动 sync + 只读卸载 + 干净关机释放预留池
+uke-linux --console        # 传统串口控制台调试模式
 ```
 
-使用 `-Wall -Wextra -Werror -fsanitize=address,undefined` 运行 `test_virtio_blk.c` 与 `test_virtio_net.c`。
-
----
+接入 UniXNU format-2 设备仓请参考 `integration/feeds.example.toml`。
 
 ## 开源协议
 
-BSD-2-Clause-Patent，详见 [LICENSE](LICENSE)。
+`BSD-2-Clause-Patent` — 详见 [LICENSE](LICENSE)。

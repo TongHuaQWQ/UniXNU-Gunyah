@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Minimal macOS native app demonstrating direct Apple Hypervisor.framework-style
+// Minimal macOS native app demonstrating direct macOS Hypervisor C API-style
 // calls (hv_vm_create -> hv_vm_map -> hv_vcpu_create -> hv_vcpu_run -> hv_vm_destroy)
 // running a real ARM64 EL1 guest on Qualcomm Gunyah via libGunyahHV.dylib.
 #include "GunyahHV.h"

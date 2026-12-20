@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Apple Hypervisor.framework-style C wrapper over UkeGunyahService (IOUserClient)
+// macOS Hypervisor C API-style C wrapper over UkeGunyahService (IOUserClient)
 // for macOS 27.3 on Xiaomi Pad 7 (uke, SM7675).
 #ifndef UKE_HV_H
 #define UKE_HV_H

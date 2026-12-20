@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host ASan/UBSan Unit Tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Run ASan/UBSan unit tests
+        run: make CC=clang test
+      - name: Shell script syntax check
+        run: |
+          sh -n vmm/uke-linux
+          sh -n guest/build-alpine-rootfs.sh
+
+  macos-build:
+    name: macOS ARM64 Native Build (libGunyahHV + uke-vmm)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build libGunyahHV.dylib, hv_selftest, uke-vmm
+        run: |
+          make macos
+          file build/libGunyahHV.dylib build/hv_selftest build/uke-vmm
+          otool -L build/libGunyahHV.dylib build/hv_selftest build/uke-vmm
+      - name: Run unit tests on macOS
+        run: make test
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: unixnu-gunyah-macos-arm64
+          path: |
+            build/libGunyahHV.dylib
+            build/hv_selftest
+            build/uke-vmm
+            hv-compat/GunyahHV.h
+            vmm/uke-linux

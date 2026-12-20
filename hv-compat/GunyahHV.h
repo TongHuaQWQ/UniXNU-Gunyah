@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// libGunyahHV — Apple Hypervisor.framework-compatible C API backed by Qualcomm Gunyah EL2
+// libGunyahHV — macOS Hypervisor C API-compatible C API backed by Qualcomm Gunyah EL2
 // (via UniXNU UkeGunyahService IOUserClient).
 //
 // Design Boundary:
@@ -21,7 +21,7 @@ extern "C" {
 #endif
 
 // ---------------------------------------------------------------------------
-// Apple Hypervisor.framework-compatible return codes & types (ARM64)
+// macOS Hypervisor C API-compatible return codes & types (ARM64)
 // ---------------------------------------------------------------------------
 typedef int32_t  hv_return_t;
 typedef uint64_t hv_ipa_t;
@@ -80,7 +80,7 @@ typedef enum {
 } hv_reg_t;
 
 // ---------------------------------------------------------------------------
-// Apple Hypervisor.framework-compatible core lifecycle API
+// macOS Hypervisor C API-compatible core lifecycle API
 // ---------------------------------------------------------------------------
 hv_return_t hv_vm_create(hv_vm_config_t config);
 hv_return_t hv_vm_destroy(void);

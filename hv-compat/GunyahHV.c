@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// libGunyahHV implementation — bridges Apple Hypervisor.framework-style C API
+// libGunyahHV implementation — bridges macOS Hypervisor C API-style C API
 // to Qualcomm Gunyah EL2 via UniXNU UkeGunyahService (IOKit).
 #include "GunyahHV.h"
 

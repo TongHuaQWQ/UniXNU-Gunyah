@@ -1,0 +1,14 @@
+# Example UniXNU format-2 feed integration snippet (feeds.toml / local.toml)
+# Pin UniXNU-Gunyah as an optional external feed on Qualcomm SM7675+ boards.
+
+[feeds.gunyah]
+url = "git@github.com:TongHuaQWQ/UniXNU-Gunyah.git"
+ref = "main"
+
+# In board.toml (opt-in via boot-arg; zero impact when gunyah-probe=0 / omitted):
+#   kernel_args += ["gunyah-probe=1"]
+#
+# Kernel sources exported by this repository:
+#   kext/UkeGunyahAbi.h
+#   kext/UkeGunyahProbe.cpp
+#   kext/UkeGunyahService.cpp

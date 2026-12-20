@@ -1,0 +1,131 @@
+#!/bin/sh
+# One-command launcher for Persistent Alpine Linux ARM64 on Gunyah EL2 (macOS uke)
+#
+# Usage:
+#   uke-linux                 Start VM silently in background (if needed) & enter native SSH terminal
+#   uke-linux exec <cmd...>   Run a command inside Alpine via SSH
+#   uke-linux status          Show VM status
+#   uke-linux stop            Cleanly sync & power off the background VM
+#   uke-linux --console       Run VM interactively on serial console (debug mode)
+set -e
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo "$0" "$@"
+fi
+
+VMM="/usr/local/bin/uke-vmm"
+IMG="/Users/Shared/linux/Image-6.12-gunyah"
+DISK="/Users/Shared/linux/alpine-rootfs.ext4"
+KEY="/Users/Shared/linux/vm_id_ed25519"
+PIDFILE="/tmp/uke-linux-vm.pid"
+LOGFILE="/tmp/uke-linux-vm.log"
+GUEST_IP="10.0.2.15"
+MEM_MB="${UKE_LINUX_MEM_MB:-64}"
+CPUS="${UKE_LINUX_CPUS:-2}"
+
+SSH_OPTS="-i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=2 -o BatchMode=yes"
+
+vm_pid() {
+    if [ -f "$PIDFILE" ]; then
+        p=$(cat "$PIDFILE" 2>/dev/null || true)
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+            echo "$p"
+            return 0
+        fi
+    fi
+    pgrep -f "uke-vmm linux $IMG" 2>/dev/null | head -n 1 || true
+}
+
+start_daemon() {
+    p=$(vm_pid)
+    if [ -n "$p" ]; then
+        return 0
+    fi
+    NOW_EPOCH="$(date +%s)"
+    nohup "$VMM" linux "$IMG" \
+        --mem-mb "$MEM_MB" --cpus "$CPUS" \
+        --disk "$DISK" --net \
+        --cmdline "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 root=/dev/vda rw init=/sbin/uke-init uke.daemon=1 uke_epoch=${NOW_EPOCH}" \
+        >"$LOGFILE" 2>&1 </dev/null &
+    echo "$!" > "$PIDFILE"
+
+    i=0
+    while [ "$i" -lt 40 ]; do
+        if ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+            echo "uke-linux: VM exited unexpectedly. Log tail:" >&2
+            tail -n 20 "$LOGFILE" >&2
+            rm -f "$PIDFILE"
+            return 1
+        fi
+        if ssh $SSH_OPTS "root@${GUEST_IP}" true >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.25
+        i=$((i + 1))
+    done
+    echo "uke-linux: timed out waiting for SSH on ${GUEST_IP}:22. Log tail:" >&2
+    tail -n 20 "$LOGFILE" >&2
+    return 1
+}
+
+case "${1:-}" in
+    status)
+        p=$(vm_pid)
+        if [ -n "$p" ]; then
+            echo "uke-linux: running (pid=$p, ssh=root@${GUEST_IP}, log=$LOGFILE)"
+        else
+            echo "uke-linux: stopped"
+        fi
+        ;;
+    stop)
+        p=$(vm_pid)
+        if [ -z "$p" ]; then
+            echo "uke-linux: already stopped"
+            rm -f "$PIDFILE"
+            exit 0
+        fi
+        ssh $SSH_OPTS -o ServerAliveInterval=1 -o ServerAliveCountMax=2 "root@${GUEST_IP}" \
+            "sh -c 'sleep 0.2; sync; mount -o remount,ro / 2>/dev/null || true; poweroff -f' >/dev/null 2>&1 &" \
+            >/dev/null 2>&1 || kill -TERM "$p" 2>/dev/null || true
+        i=0
+        while [ "$i" -lt 30 ] && kill -0 "$p" 2>/dev/null; do
+            sleep 0.2
+            i=$((i + 1))
+        done
+        if kill -0 "$p" 2>/dev/null; then
+            kill -KILL "$p" 2>/dev/null || true
+        fi
+        rm -f "$PIDFILE"
+        echo "uke-linux: stopped cleanly"
+        ;;
+    --console|console)
+        shift
+        p=$(vm_pid)
+        if [ -n "$p" ]; then
+            echo "uke-linux: background VM already running (pid=$p). Run 'uke-linux stop' first." >&2
+            exit 1
+        fi
+        NOW_EPOCH="$(date +%s)"
+        exec "$VMM" linux "$IMG" \
+            --mem-mb "$MEM_MB" --cpus "$CPUS" \
+            --disk "$DISK" --net \
+            --cmdline "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 root=/dev/vda rw init=/sbin/uke-init uke_epoch=${NOW_EPOCH}" \
+            "$@"
+        ;;
+    exec)
+        shift
+        start_daemon
+        exec ssh $SSH_OPTS "root@${GUEST_IP}" "$@"
+        ;;
+    -h|--help|help)
+        sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        start_daemon
+        if [ "$#" -gt 0 ]; then
+            exec ssh $SSH_OPTS -t "root@${GUEST_IP}" "$@"
+        else
+            exec ssh $SSH_OPTS -t "root@${GUEST_IP}"
+        fi
+        ;;
+esac

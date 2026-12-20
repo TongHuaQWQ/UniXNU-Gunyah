@@ -1,0 +1,8 @@
+build/
+*.o
+*.dylib
+*.a
+*.img
+*.ext4
+*.gz
+.DS_Store

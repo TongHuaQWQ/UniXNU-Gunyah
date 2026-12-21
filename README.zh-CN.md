@@ -2,38 +2,42 @@
 
 [English](README.md) | **简体中文**
 
-面向 **UniXNU macOS** 的**高通 Gunyah EL2 全栈硬件虚拟化方案**（已在小米平板 7 / `uke`，SM7675，16 KiB XNU 宿主运行 4 KiB ARM64 Linux 6.12 实机全绿验证）。纯开源（`BSD-2-Clause-Patent`），不含任何闭源二进制资产。
+面向 **UniXNU macOS** 的**高通 Gunyah EL2 全栈硬件虚拟化方案**（已在小米平板 7 / `uke`，SM7675，16 KiB XNU 宿主运行 4 KiB ARM64 Linux 6.12 与满血 Docker 27.3.1 容器实机全绿验证）。纯开源（`BSD-2-Clause-Patent`），不含任何闭源二进制资产。
 
 ## 核心组件
 
-1. **L2 · XNU 内核控制面（`kext/`）**：`UkeGunyahService` IOUserClient 与 EL2/RM/SCM 驱动（支持 4 vCPU SMP、`MEM_APPEND` 最高 512 MiB 内存、多路硬件 Doorbell 中断注入、零泄漏回收），通过 `gunyah-probe=1` 按需开启。
-2. **L3 · macOS 直接调用兼容库（`hv-compat/libGunyahHV.dylib`）**：提供 Darwin Hypervisor 风格 C API（`hv_vm_create` / `hv_vm_map` / `hv_vcpu_create` / `hv_vcpu_run` / `hv_vm_destroy`）及 Gunyah Proxy-VM 扩展接口（`gh_hv_get_caps` / `gh_hv_set_dtb` / `gh_hv_get_shm` / `gh_hv_ring_doorbell`），原生程序可直接链接调起 EL2 硬件虚拟化，无需直接操作 IOKit。
-3. **L4 · 用户态 VMM 与 VirtIO 协议栈（`vmm/`）**：`uke-vmm` 内置 VirtIO-MMIO v2 `virtio-blk`（基于 `restricted-dma-pool` 的持久化 ext4，Doorbell SPI 16）、`virtio-net`（`utun` + `pfctl` NAT，Doorbell SPI 17）、`virtio-9p`（9P2000.L 宿主机目录直通 `--share <dir>[:tag]`，Doorbell SPI 18）及免串口一键启动器 `uke-linux`。
-4. **L5 · 可复现 Guest 构建配方（`guest/`）**：6.5 MiB ARM64 Linux 6.12 配置片段（内建 `CONFIG_DMA_RESTRICTED_POOL=y`、`9P_FS`、`NET_9P_VIRTIO` 及容器所需的 namespaces / cgroups / overlayfs / veth / bridge / netfilter）与 256 MiB 持久化 Alpine 根镜像构建脚本。
+1. **L2 · XNU 内核控制面与 2 GiB 伪 CMA（`kext/`、`patches/xnu-12377/`）**：`UkeGunyahService` IOUserClient 与 EL2/RM/SCM 驱动（ABI v2.1：支持 4 vCPU SMP、`MEM_APPEND` 最高 2048 MiB 内存、运行时 `pool=0` 零静态预留、多路硬件 Doorbell 中断注入、零泄漏回收），配合严格白名单 `uke_cma_free_q` 2 GiB 伪 CMA 内核补丁（`gunyah-probe=1 gunyah-cma-mb=2048`）。
+2. **L3 · Hypervisor 与 Apple `Virtualization.framework` 兼容层（`hv-compat/`、`vz-compat/`）**：
+   - `hv-compat/libGunyahHV.dylib`：提供 Darwin Hypervisor 风格 C API（`hv_vm_create` / `hv_vm_map` / `hv_vcpu_create` / `hv_vcpu_run` / `hv_vm_destroy`）及 Gunyah Proxy-VM 扩展接口（`gh_hv_get_caps` / `gh_hv_set_dtb` / `gh_hv_get_shm` / `gh_hv_ring_doorbell`）。
+   - `vz-compat/libGunyahVZ.dylib`：进程内 Apple `Virtualization.framework` Objective-C 转换层（实现 `VZVirtualMachine`、`VZVirtualMachineConfiguration`、`VZLinuxBootLoader`、`VZVirtioBlockDeviceConfiguration`、`VZVirtioNetworkDeviceConfiguration`、`VZVirtioFileSystemDeviceConfiguration`、`VZVirtioConsoleDeviceSerialPortConfiguration`、`VZVirtualMachineDelegate`），绕过 Apple 闭源 `VirtualMachine.xpc` 直接对接 Gunyah EL2。
+3. **L4 · 用户态 VMM 与 VirtIO 协议栈（`vmm/`）**：`uke-vmm` + 共享 FDT 构建器 `uke_fdt.h`，内置 VirtIO-MMIO v2 `virtio-blk`（`4 MiB` `restricted-dma-pool` + 64 KiB DMA 段 / `seg_max=16`，Doorbell SPI 16）、`virtio-net`（64 深度队列、`utun` + `pfctl` NAT + 离线静态主机路由）、`virtio-9p`（9P2000.L 宿主机目录直通 `--share <dir>[:tag]`）以及离线可用的 WSL 风格一键启动器 `uke-linux`（本机 `utun` 静态直连 + Unix Domain Socket 串口兜底 `--console-sock`）。
+4. **L5 · 可复现 Guest 构建配方（`guest/`）**：ARM64 Linux 6.12 配置片段（内建 `CONFIG_DMA_RESTRICTED_POOL=y`、`9P_FS`、`NET_9P_VIRTIO`、`BPF_SYSCALL`、`CGROUP_BPF`、`SECCOMP_FILTER`、`NFT_COMPAT` 及容器所需的 overlayfs / veth / bridge / netfilter）与持久化 Alpine 根镜像构建脚本。
 
 ## 全栈架构
 
 ```text
 +-----------------------------------------------------------------------------+
 | L5 · Guest OS（Alpine Linux 6.12 ARM64，4 KiB 页，持久化 ext4）              |
-|      root=/dev/vda rw · 双核 SMP · eth0 (10.0.2.15/24) · dropbear SSH       |
+|      root=/dev/vda rw · 4 核 SMP · Docker 27.3.1 (overlay2 + cgroup2)       |
 +-----------------------------------------------------------------------------+
-                       ^ MMIO Trap + 硬件 Doorbell 中断 (SPI 16 / 17 / 18)
+              ^ MMIO Trap + 4 MiB MEM_SHARE DMA + 硬件 Doorbell SPI 16
 +-----------------------------------------------------------------------------+
-| L4 · 用户态 VMM（vmm/uke-vmm.c + virtio_{blk,net,9p}.h）                     |
-|      vmm/uke-linux：后台静默起 VM + 免密 SSH 终端 + /mnt/mac 9P 共享目录      |
+| L4 · 用户态 VMM 与 Apple VZ 转换层                                           |
+|      • vmm/uke-vmm + uke-linux（离线 WSL 风格启动器 + Unix Socket 串口）     |
+|      • vz-compat/libGunyahVZ.dylib（Obj-C VZVirtualMachine / VZ* 类）        |
 +-----------------------------------------------------------------------------+
-                       ^ 直接调用 C API (hv_vm_*/hv_vcpu_* + gh_hv_*)
+              ^ 直接调用 C API (hv_vm_*/hv_vcpu_* + gh_hv_*) / IOKit ABI v2.1
 +-----------------------------------------------------------------------------+
 | L3 · libGunyahHV.dylib（hv-compat/GunyahHV.h, GunyahHV.c）                  |
 |      基于 IOKit UkeGunyahService 的 Darwin Hypervisor 风格 C ABI            |
 +-----------------------------------------------------------------------------+
-                       ^ IOConnectCallScalarMethod / IOConnectMapMemory64
+              ^ IOConnectCallScalarMethod / IOConnectMapMemory64
 +-----------------------------------------------------------------------------+
-| L2 · XNU 16 KiB 内核驱动（kext/UkeGunyah{Abi.h,Probe.cpp,Service.cpp}）      |
-|      按需开启：gunyah-probe=1 · 独占 MEM_LEND 主 RAM + MEM_SHARE DMA 池      |
+| L2 · XNU 16 KiB 内核驱动与 2 GiB 伪 CMA（kext/ + patches/）                  |
+|      gunyah-probe=1 gunyah-cma-mb=2048 · pool=0 零静态预留                  |
+|      严格白名单 uke_cma_free_q：平时先吃满高 2 GiB 物理内存再压缩/Swap        |
 +-----------------------------------------------------------------------------+
-                       ^ HVC Hypercall + Gunyah RM RPC + QTEE SCM HYP_ASSIGN
+              ^ HVC Hypercall + Gunyah RM RPC + QTEE SCM HYP_ASSIGN
 +-----------------------------------------------------------------------------+
 | L1 · 高通 SM7675 Gunyah EL2 Hypervisor 与 Resource Manager 固件              |
 +-----------------------------------------------------------------------------+
@@ -42,16 +46,19 @@
 ### SM7675 实机固件约束
 
 * **主 RAM 必须为独占 `MEM_LEND`**：实机验证 SM7675 Gunyah RM 在 `VM_START` 阶段硬性拒绝将 `MEM_SHARE` 作为主镜像内存块（返回 `RM_ERROR_NORESOURCE`）。
-* **零拷贝 VirtIO DMA（`restricted-dma-pool`）**：另划独立 `MEM_SHARE` 窗口（默认 `512 KiB`）作为 `/reserved-memory`（严禁 `no-map` 且纳入 `/memory` 线性映射），由 Linux `CONFIG_DMA_RESTRICTED_POOL=y` 承接全部 VirtIO 队列与缓冲。
-* **TX 队列深度**：`virtio-net` 暴露 `UKE_VNET_Q_MAX = 32`（满足 `>= 2 + MAX_SKB_FRAGS = 19`），避免 Linux `NETDEV WATCHDOG` 发送超时。
-* **`libGunyahHV.dylib` 边界**：零售版 Gunyah 为 Proxy-VM 模型，初始 PC/DTB 由 RM 在 `VM_INIT` 阶段解析 FDT 设定；运行中任意寄存器修改（除 MMIO 读回写 `HV_REG_X0` 外）和动态 `hv_vm_unmap()` 返回 `HV_UNSUPPORTED`。
+* **零拷贝 VirtIO DMA（`restricted-dma-pool`）**：另划独立 `MEM_SHARE` 窗口（默认 **`4 MiB`**，2,048 个 SWIOTLB 槽位，碎片化时自动阶梯降级 `4M -> 2M -> 1M -> 256K`）作为 `/reserved-memory`（严禁 `no-map` 且纳入 `/memory` 线性映射），由 Linux `CONFIG_DMA_RESTRICTED_POOL=y` 承接全部 VirtIO 队列与缓冲，彻底消除 `swiotlb buffer is full` 掉包。
+* **TX 队列深度**：`virtio-net` 暴露 `UKE_VNET_Q_MAX = 64`（满足 `>= 2 + MAX_SKB_FRAGS = 19`），避免 Linux `NETDEV WATCHDOG` 发送超时。
+* **兼容层边界**：零售版 Gunyah 为 Proxy-VM 模型，初始 PC/DTB 由 RM 在 `VM_INIT` 阶段解析 FDT 设定；运行中任意寄存器修改（除 MMIO 读回写 `HV_REG_X0` 外）、动态 `hv_vm_unmap()`、`VZMacOSBootLoader` 及暂停/快照恢复返回 `HV_UNSUPPORTED` / `VZErrorNotSupported`。`libGunyahVZ.dylib` 支持通过 `GUNYAH_VZ_KERNEL` 环境变量透明替换 Gunyah 适配内核以启动标准发行版镜像。
 
 ## 真机与 CI 实证
 
-* **`libGunyahHV.dylib` 直调自测**（SM7675，macOS 27.3 `exp16k-r11`）：
-  `hv_vcpu_run` 2 次循环正常关机（`HV_EXIT_REASON_POWERED_OFF`），SHM 读回 `magic=0xcafebabe1337c0de`、`msg=Hello from Gunyah EL1!`，`hv_vm_destroy: r=0x0`。
-* **持久化与联网**：免 `initramfs` 直挂 `root=/dev/vda rw`，2.03 秒到达 `UKE_DAEMON_READY`，跨重启 ext4 读写零错误，`ping bilibili.com` 0% 丢包（`33.8 ms`），`apk update` 刷新 `25,265` 个包，`VM destroyed: kr=0x0 mask=0x0 last_err=0`。
-* **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动在 Linux 跑全套 ASan/UBSan 单测（`test_virtio_blk`、`test_virtio_net`、`test_hv_compat`），并在 `macos-15` 原生编译产出 `libGunyahHV.dylib`、`hv_selftest`、`uke-vmm` 构建产物。
+* **按需 2 GiB 伪 CMA（`exp16k-r19b`，`pool=0`，8 GiB 小米平板 7）**：
+  * **macOS 内存利用率与完整性**：开机 Swap 仅 `94.56 MiB`、`vm.memory_pressure=0`；`4.2 GiB` 阶梯压测下 `Pages free` 真实吃干至 `77 MiB`（Active+Inactive 拉满至 `5.38 GiB`，回读 **`VERIFY_AFTER_4200M: ERRS=0`**）；Chrome 连开 16 个重负载标签页（`+2.71 GiB` RSS）前 `+1.65 GiB` **0 压缩 / 0 Swap** 纯物理吃完高 2 GiB CMA，吃满后平滑转入压缩与 Swap。
+  * **高压后按需秒起与 100% 归还**：4.2 GiB 压测释放后立刻实测，`1024 MiB` + 4 核 **3 秒**全流程通关（`30` 块），`1536 MiB` + 4 核 **3 秒**通关（`71` 块），`2048 MiB` 探测 **2 秒**动态拿满 **`1,834 MiB`**（窗口利用率 **89.5%**、`fb=0`、`comp=0`），关机后 100% 瞬间归还 macOS。
+* **满血 Docker 27.3.1 容器**：在 Alpine Linux 6.12 上端到端跑通 `overlay2` + `cgroup2` + 原生 `iptables` bridge（`172.17.0.2/16`）+ 9P 宿主机 `/Users/Shared` 共享挂载（`DOCKER_CONTAINER_PASS=1`）。
+* **4 MiB SHM 与高速 VirtIO**：`64 MiB` `dd conv=fsync` 实测 **`138.8 MB/s`**（`0.461 s`），`SWIOTLB_FULL_COUNT=0`、`TXQ_FAIL_COUNT=0`；离线本机 `utun` 静态路由（`10.0.2.15`）无需 Wi-Fi 即可 `549 ms` 响应。
+* **Apple `Virtualization.framework` 转换层（`vz-compat/libGunyahVZ.dylib`）**：`-O2 -Wall -Wextra -Werror -fobjc-arc` 零告警编译，真机 `vz_selftest` 通过标准 `VZVirtualMachine` + `VZLinuxBootLoader` + `NSPipe` 串口 **5 秒**全流程跑通 4 核 `1024 MiB` Alpine Linux（`SMP: Total of 4 processors activated`、`4 MiB restricted DMA pool`、`VZ_GUNYAH_PASS CPUS=4`、`guestDidStopVirtualMachine:` 回调触发、`finalState=0`，内存 100% 归还）。
+* **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动在 Linux 跑全套 ASan/UBSan 单测（`test_virtio_blk`、`test_virtio_net`、`test_virtio_9p`、`test_hv_compat`），并在 `macos-15` 原生编译产出 `libGunyahHV.dylib`、`libGunyahVZ.dylib`、`hv_selftest`、`vz_selftest --validate-only`、`uke-vmm` 构建产物。
 
 ## 快速上手
 
@@ -59,17 +66,19 @@
 # 1. 宿主 ASan/UBSan 单测（Linux / macOS）
 make test
 
-# 2. 在 macOS ARM64 上原生编译与安装
+# 2. 在 macOS ARM64 上原生编译、安装与自测
 make macos
 sudo make install
 sudo ./build/hv_selftest
+sudo ./build/vz_selftest --mem-mb 1024 --cpus 4
 
-# 3. 免串口原生终端启动器
-uke-linux                  # 后台静默起 VM 并自动免密 SSH 进原生终端
-uke-linux exec "uname -a"  # 单条命令直跑
-uke-linux status           # 查看后台 VM 状态
-uke-linux stop             # 自动 sync + 只读卸载 + 干净关机释放预留池
-uke-linux --console        # 传统串口控制台调试模式
+# 3. 离线可用的 WSL 风格终端启动器
+uke-linux                                 # 后台静默起 VM（默认 1024 MiB / 4 核 / 4 MiB SHM）并秒进 Shell
+UKE_LINUX_MEM_MB=1536 uke-linux           # 指定 1.5 GiB 内存运行 Docker
+uke-linux exec "uname -a"                 # 单条命令直跑
+uke-linux attach                          # 直连 Unix Socket 原始串口（Ctrl-] 脱离回 macOS）
+uke-linux status                          # 查看后台 VM 状态
+uke-linux stop                            # 自动 sync + 只读卸载 + 干净关机（100% 归还内存）
 ```
 
 接入 UniXNU format-2 设备仓请参考 `integration/feeds.example.toml`。

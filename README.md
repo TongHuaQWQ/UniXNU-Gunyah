@@ -2,38 +2,42 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Full-stack **Qualcomm Gunyah EL2 hardware virtualization** for **macOS on UniXNU** (hardware-verified on Xiaomi Pad 7 / `uke`, SM7675, 16 KiB XNU host running 4 KiB ARM64 Linux 6.12 guests). Pure open-source (`BSD-2-Clause-Patent`), zero proprietary blobs.
+Full-stack **Qualcomm Gunyah EL2 hardware virtualization** for **macOS on UniXNU** (hardware-verified on Xiaomi Pad 7 / `uke`, SM7675, 16 KiB XNU host running 4 KiB ARM64 Linux 6.12 guests and full Docker 27.3.1 containers). Pure open-source (`BSD-2-Clause-Patent`), zero proprietary blobs.
 
 ## Components
 
-1. **L2 · XNU Kernel Control Plane (`kext/`)** — `UkeGunyahService` IOUserClient + EL2/RM/SCM driver (SMP up to 4 vCPUs, `MEM_APPEND` up to 512 MiB, multi-doorbell hardware vIRQ injection, zero-leak teardown). Opt-in via `gunyah-probe=1`.
-2. **L3 · Direct-Call Hypervisor Library (`hv-compat/libGunyahHV.dylib`)** — Darwin Hypervisor-style C API (`hv_vm_create`, `hv_vm_map`, `hv_vcpu_create`, `hv_vcpu_run`, `hv_vm_destroy`) + Gunyah Proxy-VM extensions (`gh_hv_get_caps`, `gh_hv_set_dtb`, `gh_hv_get_shm`, `gh_hv_ring_doorbell`) so native macOS apps can invoke Gunyah EL2 directly without touching IOKit.
-3. **L4 · Userspace VMM & VirtIO Stack (`vmm/`)** — `uke-vmm` with VirtIO-MMIO v2 `virtio-blk` (persistent ext4 over `restricted-dma-pool`, Doorbell SPI 16) + `virtio-net` (`utun` + `pfctl` NAT, Doorbell SPI 17) + `virtio-9p` (9P2000.L host directory sharing via `--share <dir>[:tag]`, Doorbell SPI 18) + headless SSH launcher `uke-linux`.
-4. **L5 · Reproducible Guest Recipes (`guest/`)** — 6.5 MiB ARM64 Linux 6.12 config fragment (`CONFIG_DMA_RESTRICTED_POOL=y`, `CONFIG_9P_FS=y`, `CONFIG_NET_9P_VIRTIO=y`, plus container namespaces/cgroups/overlayfs/veth/bridge/netfilter) and 256 MiB persistent Alpine rootfs builder.
+1. **L2 · XNU Kernel Control Plane & Pseudo-CMA (`kext/`, `patches/xnu-12377/`)** — `UkeGunyahService` IOUserClient + EL2/RM/SCM driver (ABI v2.1: up to 4 vCPUs SMP, up to 2048 MiB Guest RAM via `MEM_APPEND`, runtime `pool=0` zero static reservation, multi-doorbell hardware vIRQ injection, zero-leak teardown) paired with the strict-whitelist `uke_cma_free_q` 2 GiB pseudo-CMA XNU patch (`gunyah-probe=1 gunyah-cma-mb=2048`).
+2. **L3 · Hypervisor & Virtualization.framework Compatibility Layers (`hv-compat/`, `vz-compat/`)**:
+   - `hv-compat/libGunyahHV.dylib` — Darwin Hypervisor-style C API (`hv_vm_create`, `hv_vm_map`, `hv_vcpu_create`, `hv_vcpu_run`, `hv_vm_destroy`) + Gunyah Proxy-VM extensions (`gh_hv_get_caps`, `gh_hv_set_dtb`, `gh_hv_get_shm`, `gh_hv_ring_doorbell`).
+   - `vz-compat/libGunyahVZ.dylib` — In-process Apple `Virtualization.framework` Objective-C translation layer (`VZVirtualMachine`, `VZVirtualMachineConfiguration`, `VZLinuxBootLoader`, `VZVirtioBlockDeviceConfiguration`, `VZVirtioNetworkDeviceConfiguration`, `VZVirtioFileSystemDeviceConfiguration`, `VZVirtioConsoleDeviceSerialPortConfiguration`, `VZVirtualMachineDelegate`) backed directly by Gunyah EL2, bypassing Apple's closed-source `VirtualMachine.xpc`.
+3. **L4 · Userspace VMM & VirtIO Stack (`vmm/`)** — `uke-vmm` + shared FDT builder `uke_fdt.h` with VirtIO-MMIO v2 `virtio-blk` (64 KiB DMA segments / `seg_max=16` over `4 MiB` `restricted-dma-pool`, Doorbell SPI 16), `virtio-net` (64-deep ring, `utun` + `pfctl` NAT + offline static host route), `virtio-9p` (9P2000.L host directory sharing via `--share <dir>[:tag]`), and WSL-style offline-capable launcher `uke-linux` (local `utun` direct session + Unix Domain Socket serial fallback `--console-sock`).
+4. **L5 · Reproducible Guest Recipes (`guest/`)** — ARM64 Linux 6.12 config fragment (`CONFIG_DMA_RESTRICTED_POOL=y`, `CONFIG_9P_FS=y`, `CONFIG_NET_9P_VIRTIO=y`, `CONFIG_BPF_SYSCALL=y`, `CONFIG_CGROUP_BPF=y`, `CONFIG_SECCOMP_FILTER=y`, `CONFIG_NFT_COMPAT=y`, overlayfs/veth/bridge/netfilter) and persistent Alpine rootfs builder.
 
 ## Architecture
 
 ```text
 +-----------------------------------------------------------------------------+
 | L5 · Guest OS (Alpine Linux 6.12 ARM64, 4 KiB pages, persistent ext4)       |
-|      root=/dev/vda rw · 2 vCPUs SMP · eth0 (10.0.2.15/24) · dropbear SSH    |
+|      root=/dev/vda rw · 4 vCPUs SMP · Docker 27.3.1 (overlay2 + cgroup2)    |
 +-----------------------------------------------------------------------------+
-                       ^ MMIO Trap + Hardware Doorbell vIRQ (SPI 16 / 17 / 18)
+              ^ MMIO Trap + 4 MiB MEM_SHARE DMA + Hardware Doorbell SPI 16
 +-----------------------------------------------------------------------------+
-| L4 · Userspace VMM (vmm/uke-vmm.c + virtio_{blk,net,9p}.h)                  |
-|      vmm/uke-linux: headless background VM + SSH TTY + /mnt/mac 9P share    |
+| L4 · VMM & Apple VZ Translation Layer                                       |
+|      • vmm/uke-vmm + uke-linux (WSL-style offline launcher & unix-sock TTY) |
+|      • vz-compat/libGunyahVZ.dylib (Obj-C VZVirtualMachine / VZ* classes)   |
 +-----------------------------------------------------------------------------+
-                       ^ Direct C API (hv_vm_*/hv_vcpu_* + gh_hv_*)
+              ^ Direct C API (hv_vm_*/hv_vcpu_* + gh_hv_*) / IOKit ABI v2.1
 +-----------------------------------------------------------------------------+
 | L3 · libGunyahHV.dylib (hv-compat/GunyahHV.h, GunyahHV.c)                   |
 |      Darwin Hypervisor-style C ABI over IOKit UkeGunyahService              |
 +-----------------------------------------------------------------------------+
-                       ^ IOConnectCallScalarMethod / IOConnectMapMemory64
+              ^ IOConnectCallScalarMethod / IOConnectMapMemory64
 +-----------------------------------------------------------------------------+
-| L2 · XNU 16 KiB Kernel Driver (kext/UkeGunyah{Abi.h,Probe.cpp,Service.cpp}) |
-|      Opt-in boot-arg: gunyah-probe=1 · MEM_LEND RAM + MEM_SHARE DMA pool    |
+| L2 · XNU 16 KiB Kernel Driver & 2 GiB Pseudo-CMA (kext/ + patches/)         |
+|      gunyah-probe=1 gunyah-cma-mb=2048 · pool=0 zero static reservation     |
+|      Strict-whitelist uke_cma_free_q: macOS fills full 2 GiB before swap    |
 +-----------------------------------------------------------------------------+
-                       ^ HVC Hypercall + Gunyah RM RPC + QTEE SCM HYP_ASSIGN
+              ^ HVC Hypercall + Gunyah RM RPC + QTEE SCM HYP_ASSIGN
 +-----------------------------------------------------------------------------+
 | L1 · Qualcomm SM7675 Gunyah EL2 Hypervisor & Resource Manager Firmware      |
 +-----------------------------------------------------------------------------+
@@ -42,16 +46,19 @@ Full-stack **Qualcomm Gunyah EL2 hardware virtualization** for **macOS on UniXNU
 ### SM7675 Retail Firmware Constraints
 
 * **Exclusive `MEM_LEND` for Main Guest RAM**: Retail SM7675 Gunyah RM rejects `MEM_SHARE` for the main image memparcel at `VM_START` with `RM_ERROR_NORESOURCE (0x2)`.
-* **Zero-copy VirtIO DMA (`restricted-dma-pool`)**: A dedicated `MEM_SHARE` pool (`512 KiB` default) is exposed in `/reserved-memory` without `no-map` and inside `/memory` linear mapping so Linux `CONFIG_DMA_RESTRICTED_POOL=y` handles all VirtIO rings and buffers cleanly.
-* **TX Ring Depth**: `virtio-net` exposes `UKE_VNET_Q_MAX = 32` (`>= 2 + MAX_SKB_FRAGS = 19`) to prevent Linux `NETDEV WATCHDOG` TX stalls.
-* **`libGunyahHV.dylib` Scope**: Retail Gunyah uses a Proxy-VM model (initial PC/DTB set via `VM_CONFIG_IMAGE` + `VM_INIT`). Arbitrary mid-flight `hv_vcpu_set_reg()` (outside MMIO read writeback via `HV_REG_X0`) and dynamic `hv_vm_unmap()` return `HV_UNSUPPORTED`.
+* **Zero-copy VirtIO DMA (`restricted-dma-pool`)**: A dedicated `MEM_SHARE` pool (`4 MiB` default, 2,048 SWIOTLB slots, automatic ladder fallback `4M -> 2M -> 1M -> 256K`) is exposed in `/reserved-memory` without `no-map` and inside `/memory` linear mapping so Linux `CONFIG_DMA_RESTRICTED_POOL=y` handles all VirtIO rings and buffers with zero `swiotlb buffer is full` drops.
+* **TX Ring Depth**: `virtio-net` exposes `UKE_VNET_Q_MAX = 64` (`>= 2 + MAX_SKB_FRAGS = 19`) to prevent Linux `NETDEV WATCHDOG` TX stalls.
+* **Compatibility Boundaries**: Retail Gunyah uses a Proxy-VM model (initial PC/DTB set via `VM_CONFIG_IMAGE` + `VM_INIT`). Arbitrary mid-flight `hv_vcpu_set_reg()` (outside MMIO read writeback via `HV_REG_X0`), dynamic `hv_vm_unmap()`, `VZMacOSBootLoader`, and VM pause/save/restore return `HV_UNSUPPORTED` / `VZErrorNotSupported`. `libGunyahVZ.dylib` supports `GUNYAH_VZ_KERNEL` to transparently substitute a Gunyah-enabled ARM64 Linux kernel when booting standard distro images.
 
 ## Verified Hardware & CI Evidence
 
-* **Direct-call `libGunyahHV.dylib` selftest** (SM7675, macOS 27.3 `exp16k-r11`):
-  `hv_vcpu_run` completed in 2 iterations (`HV_EXIT_REASON_POWERED_OFF`), SHM readback `magic=0xcafebabe1337c0de`, `msg=Hello from Gunyah EL1!`, `hv_vm_destroy: r=0x0`.
-* **Persistent Linux & Networking**: Direct `root=/dev/vda rw` (no initramfs), 2.03 s to `UKE_DAEMON_READY`, cross-reboot ext4 verified, `ping bilibili.com` 0% loss (`33.8 ms`), `apk update` (`25,265` packages), `VM destroyed: kr=0x0 mask=0x0 last_err=0`.
-* **GitHub Actions CI (`.github/workflows/ci.yml`)**: Automatically runs Linux ASan/UBSan unit tests (`test_virtio_blk`, `test_virtio_net`, `test_hv_compat`) and native macOS ARM64 builds (`libGunyahHV.dylib`, `hv_selftest`, `uke-vmm`) with downloadable artifacts.
+* **On-Demand 2 GiB Pseudo-CMA (`exp16k-r19b`, `pool=0`, 8 GiB Xiaomi Pad 7)**:
+  * **Host Memory Integrity & Utilization**: Boot swap `94.56 MiB`, `vm.memory_pressure=0`; stepped `4.2 GiB` non-zero fill drained `Pages free` to `77 MiB` (`Active+Inactive` `5.38 GiB`, `VERIFY_AFTER_4200M: ERRS=0`); real-world Chrome 16-tab stress (`+2.71 GiB` RSS) consumed the full 2 GiB CMA with **0 compressions / 0 swapouts** across the first `+1.65 GiB`, then smoothly transitioned to Compressor/Swap.
+  * **Post-Stress On-Demand VM & 100% Reclaim**: Immediately after releasing the 4.2 GiB stress load, `1024 MiB` + 4 vCPUs booted & stopped in **3 s** (`30` chunks), `1536 MiB` + 4 vCPUs in **3 s** (`71` chunks), and `2048 MiB` probe dynamically allocated **`1,834 MiB`** (`89.5%` window utilization, `fb=0`, `comp=0`) in **2 s**, returning 100% of wired pages to macOS on shutdown.
+* **Full Docker 27.3.1 Containers**: Verified end-to-end on Alpine Linux 6.12 (`overlay2` + `cgroup2` + native `iptables` bridge `172.17.0.2/16` + 9P host `/Users/Shared` mount, `DOCKER_CONTAINER_PASS=1`).
+* **4 MiB SHM & High-Throughput VirtIO**: `64 MiB` `dd conv=fsync` sustained **`138.8 MB/s`** (`0.461 s`) with `SWIOTLB_FULL_COUNT=0` and `TXQ_FAIL_COUNT=0`; offline local `utun` static host route (`10.0.2.15`) responds in `549 ms` without Wi-Fi.
+* **Apple `Virtualization.framework` Layer (`vz-compat/libGunyahVZ.dylib`)**: `vz_selftest` compiled with `-O2 -Wall -Wextra -Werror -fobjc-arc` booted 4-vCPU `1024 MiB` Alpine Linux via standard `VZVirtualMachine` + `VZLinuxBootLoader` + `NSPipe` serial attachment in **5 s** (`SMP: Total of 4 processors activated`, `4 MiB restricted DMA pool`, `VZ_GUNYAH_PASS CPUS=4`, `guestDidStopVirtualMachine:` callback, `finalState=0`, 100% memory reclaimed).
+* **GitHub Actions CI (`.github/workflows/ci.yml`)**: Automatically runs Linux ASan/UBSan unit tests (`test_virtio_blk`, `test_virtio_net`, `test_virtio_9p`, `test_hv_compat`) and native `macos-15` ARM64 builds (`libGunyahHV.dylib`, `libGunyahVZ.dylib`, `hv_selftest`, `vz_selftest --validate-only`, `uke-vmm`).
 
 ## Quick Start
 
@@ -59,17 +66,19 @@ Full-stack **Qualcomm Gunyah EL2 hardware virtualization** for **macOS on UniXNU
 # 1. Host ASan/UBSan unit tests (Linux / macOS)
 make test
 
-# 2. Native macOS ARM64 build & install
+# 2. Native macOS ARM64 build, install & selftests
 make macos
 sudo make install
 sudo ./build/hv_selftest
+sudo ./build/vz_selftest --mem-mb 1024 --cpus 4
 
-# 3. Headless native terminal Linux launcher
-uke-linux                  # Start background VM & attach via SSH
-uke-linux exec "uname -a"  # Run a single command
-uke-linux status           # Check background VM status
-uke-linux stop             # Sync, remount ro & power off cleanly
-uke-linux --console        # Serial console debug mode
+# 3. Offline-capable WSL-style terminal Linux launcher
+uke-linux                                 # Start VM silently (1024 MiB / 4 vCPUs / 4 MiB SHM) & enter shell
+UKE_LINUX_MEM_MB=1536 uke-linux           # Launch with 1.5 GiB RAM for Docker workloads
+uke-linux exec "uname -a"                 # Run a single command
+uke-linux attach                          # Direct attach to raw serial Unix socket (Ctrl-] to detach)
+uke-linux status                          # Show background VM status
+uke-linux stop                            # Sync, remount ro & power off (100% RAM reclaimed)
 ```
 
 See `integration/feeds.example.toml` for wiring `UniXNU-Gunyah` into UniXNU format-2 device repositories.

@@ -22,15 +22,26 @@ macos: $(BUILD)
 		-o $(BUILD)/hv_selftest
 	$(CC) $(CFLAGS) -pthread -framework IOKit -framework CoreFoundation \
 		vmm/uke-vmm.c -o $(BUILD)/uke-vmm
+	$(CC) $(CFLAGS) -fobjc-arc -dynamiclib -fPIC -pthread \
+		-install_name /usr/local/lib/libGunyahVZ.dylib \
+		-framework Foundation -framework IOKit -framework CoreFoundation \
+		vz-compat/GunyahVZ.m -o $(BUILD)/libGunyahVZ.dylib
+	$(CC) $(CFLAGS) -fobjc-arc -pthread -Ivz-compat \
+		-framework Foundation \
+		vz-compat/vz_selftest.m -L$(BUILD) -lGunyahVZ \
+		-Wl,-rpath,@executable_path -Wl,-rpath,/usr/local/lib \
+		-o $(BUILD)/vz_selftest
 	@if command -v codesign >/dev/null 2>&1; then \
-		codesign -s - -f $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm 2>/dev/null || true; \
+		codesign -s - -f $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm $(BUILD)/libGunyahVZ.dylib $(BUILD)/vz_selftest 2>/dev/null || true; \
 	fi
-	@ls -lh $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm
+	@ls -lh $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm $(BUILD)/libGunyahVZ.dylib $(BUILD)/vz_selftest
 
 install: macos
 	install -d /usr/local/bin /usr/local/lib /usr/local/include
 	install -m 0755 $(BUILD)/libGunyahHV.dylib /usr/local/lib/libGunyahHV.dylib
 	install -m 0644 hv-compat/GunyahHV.h /usr/local/include/GunyahHV.h
+	install -m 0755 $(BUILD)/libGunyahVZ.dylib /usr/local/lib/libGunyahVZ.dylib
+	install -m 0644 vz-compat/GunyahVZ.h /usr/local/include/GunyahVZ.h
 	install -m 0755 $(BUILD)/uke-vmm /usr/local/bin/uke-vmm
 	install -m 0755 vmm/uke-linux /usr/local/bin/uke-linux
 

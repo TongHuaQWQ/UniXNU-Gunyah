@@ -25,17 +25,19 @@ jobs:
           sh -n guest/build-alpine-rootfs.sh
 
   macos-build:
-    name: macOS ARM64 Native Build (libGunyahHV + uke-vmm)
+    name: macOS ARM64 Native Build (libGunyahHV + libGunyahVZ + uke-vmm)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Build libGunyahHV.dylib, hv_selftest, uke-vmm
+      - name: Build libGunyahHV.dylib, libGunyahVZ.dylib, selftests, uke-vmm
         run: |
           make macos
-          file build/libGunyahHV.dylib build/hv_selftest build/uke-vmm
-          otool -L build/libGunyahHV.dylib build/hv_selftest build/uke-vmm
-      - name: Run unit tests on macOS
-        run: make test
+          file build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/uke-vmm
+          otool -L build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/uke-vmm
+      - name: Run unit tests and VZ config validation on macOS
+        run: |
+          make test
+          ./build/vz_selftest --validate-only
       - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -43,6 +45,9 @@ jobs:
           path: |
             build/libGunyahHV.dylib
             build/hv_selftest
+            build/libGunyahVZ.dylib
+            build/vz_selftest
             build/uke-vmm
             hv-compat/GunyahHV.h
+            vz-compat/GunyahVZ.h
             vmm/uke-linux

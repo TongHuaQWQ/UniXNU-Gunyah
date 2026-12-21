@@ -1,6 +1,6 @@
 diff -ruN a/osfmk/kern/host.c b/osfmk/kern/host.c
---- a/osfmk/kern/host.c	2026-12-21 20:35:14.521065819 +0800
-+++ b/osfmk/kern/host.c	2026-12-21 20:35:14.525988981 +0800
+--- a/osfmk/kern/host.c	2026-12-21 20:51:58.259158882 +0800
++++ b/osfmk/kern/host.c	2026-12-21 20:51:58.263443517 +0800
 @@ -464,7 +464,8 @@
  
  		stat32 = (vm_statistics_t)info;
@@ -22,93 +22,39 @@ diff -ruN a/osfmk/kern/host.c b/osfmk/kern/host.c
  
  	local_q_internal_count = 0;
 diff -ruN a/osfmk/vm/vm_fault.c b/osfmk/vm/vm_fault.c
---- a/osfmk/vm/vm_fault.c	2026-12-21 20:35:14.521185718 +0800
-+++ b/osfmk/vm/vm_fault.c	2026-12-21 20:35:14.526525970 +0800
-@@ -1359,6 +1359,11 @@
+--- a/osfmk/vm/vm_fault.c	2026-12-21 20:51:58.259264005 +0800
++++ b/osfmk/vm/vm_fault.c	2026-12-21 20:51:58.264021469 +0800
+@@ -1359,6 +1359,13 @@
  #endif
  
  		grab_options = vm_page_grab_options_for_object(object);
-+		if (!fault_info->fi_change_wiring && !object->phys_contiguous &&
-+		    object != compressor_object && current_task() != TASK_NULL &&
-+		    current_task() != kernel_task) {
-+			grab_options |= ((vm_grab_options_t)0x00080000); /* VM_PAGE_GRAB_ALLOW_CMA */
++		if (fault_info != NULL && !fault_info->fi_change_wiring && !object->phys_contiguous &&
++		    object != compressor_object) {
++			task_t cma_task = current_task_early();
++			if (cma_task != TASK_NULL && cma_task != kernel_task) {
++				grab_options |= ((vm_grab_options_t)0x00080000); /* VM_PAGE_GRAB_ALLOW_CMA */
++			}
 +		}
  #if HAS_MTE
  		if (!(grab_options & VM_PAGE_GRAB_MTE) &&
  		    mteinfo_vm_tag_can_use_tag_storage((vm_tag_t)fault_info->user_tag)) {
-@@ -5430,6 +5435,11 @@
+@@ -5430,6 +5437,13 @@
  	cur_offset = offset;
  
  	grab_options = vm_page_grab_options_for_object(object);
-+	if (!fault_info->fi_change_wiring && !object->phys_contiguous &&
-+	    object != compressor_object && current_task() != TASK_NULL &&
-+	    current_task() != kernel_task) {
-+		grab_options |= ((vm_grab_options_t)0x00080000); /* VM_PAGE_GRAB_ALLOW_CMA */
++	if (fault_info != NULL && !fault_info->fi_change_wiring && !object->phys_contiguous &&
++	    object != compressor_object) {
++		task_t cma_task = current_task_early();
++		if (cma_task != TASK_NULL && cma_task != kernel_task) {
++			grab_options |= ((vm_grab_options_t)0x00080000); /* VM_PAGE_GRAB_ALLOW_CMA */
++		}
 +	}
  #if HAS_MTE
  	if (!(grab_options & VM_PAGE_GRAB_MTE) &&
  	    mteinfo_vm_tag_can_use_tag_storage((vm_tag_t)fault_info->user_tag)) {
-diff -ruN a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
---- a/osfmk/vm/vm_pageout.c	2026-12-21 20:35:14.521425575 +0800
-+++ b/osfmk/vm/vm_pageout.c	2026-12-21 20:35:14.528032419 +0800
-@@ -8688,7 +8688,11 @@
- 	upl_control_flags_t     cntrl_flags,
- 	vm_tag_t                tag)
- {
-+	extern boolean_t uke_gunyah_cma_is_page(vm_page_t mem);
-+	extern unsigned int uke_cma_wire_reloc_count;
- 	vm_page_t       dst_page;
-+	vm_page_t       next_page;
-+	vm_page_t       relocated_freelist = VM_PAGE_NULL;
- 	unsigned int    entry;
- 	int             page_count;
- 	int             delayed_unlock = 0;
-@@ -8708,6 +8712,7 @@
- 	vm_page_lock_queues();
- 
- 	while (page_count--) {
-+		next_page = (vm_page_t)vm_page_queue_next(&dst_page->vmp_listq);
- 		if (dst_page->vmp_busy ||
- #if CONFIG_SPTM
- 		    PMAP_PAGE_IS_USER_EXECUTABLE(dst_page) ||
-@@ -8725,6 +8730,19 @@
- 			retval = FALSE;
- 			goto done;
- 		}
-+		if (__improbable(!VM_PAGE_WIRED(dst_page) && uke_gunyah_cma_is_page(dst_page))) {
-+			vm_page_t new_m = VM_PAGE_NULL;
-+			if (vm_page_relocate(dst_page, NULL, VM_RELOCATE_REASON_CONTIGUOUS, &new_m) == KERN_SUCCESS &&
-+			    new_m != VM_PAGE_NULL) {
-+				dst_page->vmp_snext = relocated_freelist;
-+				relocated_freelist = dst_page;
-+				if (new_m->vmp_busy) {
-+					vm_page_wakeup_done(object, new_m);
-+				}
-+				dst_page = new_m;
-+				uke_cma_wire_reloc_count++;
-+			}
-+		}
- 		dst_page->vmp_reference = TRUE;
- 
- 		vm_page_wire(dst_page, tag, FALSE);
-@@ -8763,10 +8781,13 @@
- 
- 			VM_CHECK_MEMORYSTATUS;
- 		}
--		dst_page = (vm_page_t)vm_page_queue_next(&dst_page->vmp_listq);
-+		dst_page = next_page;
- 	}
- done:
- 	vm_page_unlock_queues();
-+	if (__improbable(relocated_freelist != VM_PAGE_NULL)) {
-+		vm_page_free_list(relocated_freelist, FALSE);
-+	}
- 
- 	VM_CHECK_MEMORYSTATUS;
- 
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 20:35:14.520833305 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 20:35:14.525820704 +0800
+--- a/osfmk/vm/vm_resident.c	2026-12-21 20:51:58.258936433 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 20:51:58.263270439 +0800
 @@ -955,6 +955,34 @@
  
  #endif /* CONFIG_SPTM */

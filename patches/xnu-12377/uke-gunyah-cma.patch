@@ -1,6 +1,6 @@
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 13:27:37.530673743 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 13:27:37.535216337 +0800
+--- a/osfmk/vm/vm_resident.c	2026-12-21 13:38:15.137182436 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 13:38:15.141575618 +0800
 @@ -955,6 +955,23 @@
  
  #endif /* CONFIG_SPTM */
@@ -12,7 +12,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 + * cushion), while normal user/cache allocations spill seamlessly into uke_cma_free_q.
 + */
 +#define VM_PAGE_GRAB_NO_CMA ((vm_grab_options_t)0x00080000)
-+#define UKE_CMA_LOW_CUSHION_PAGES (32768u) /* 512 MiB at 16 KiB pages */
++#define UKE_CMA_LOW_CUSHION_PAGES (16384u) /* 256 MiB at 16 KiB pages */
 +static ppnum_t              uke_gunyah_cma_min_pnum = 0;
 +static ppnum_t              uke_gunyah_cma_max_pnum = 0;
 +static unsigned int         uke_gunyah_cma_start_idx = 0;
@@ -25,7 +25,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  __attribute__((always_inline))
  void
  vm_page_free_queue_enter(vm_memory_class_t class, vm_page_t mem, ppnum_t pnum)
-@@ -1030,6 +1047,14 @@
+@@ -1030,6 +1047,13 @@
  	}
  #endif /* HAS_MTE */
  
@@ -33,14 +33,13 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +	    uke_gunyah_cma_min_pnum != 0 && pnum >= uke_gunyah_cma_min_pnum)) {
 +		vm_page_queue_enter(&uke_cma_free_q, mem, vmp_pageq);
 +		uke_cma_free_count++;
-+		VM_COUNTER_INC(&vm_page_free_count);
 +		return;
 +	}
 +
  	color = VM_PAGE_GET_COLOR_PNUM(pnum);
  	queue = vm_page_free_queue_for_class(class, color);
  #if CONFIG_SPTM
-@@ -1594,6 +1619,14 @@
+@@ -1594,6 +1618,13 @@
  	}
  #endif /* HAS_MTE */
  
@@ -48,14 +47,13 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +	    uke_gunyah_cma_min_pnum != 0 && pnum >= uke_gunyah_cma_min_pnum)) {
 +		vm_page_queue_remove(&uke_cma_free_q, mem, vmp_pageq);
 +		uke_cma_free_count--;
-+		VM_COUNTER_DEC(&vm_page_free_count);
 +		return;
 +	}
 +
  	color = VM_PAGE_GET_COLOR_PNUM(pnum);
  	queue = vm_page_free_queue_for_class(class, color);
  #if CONFIG_SPTM
-@@ -1677,6 +1710,41 @@
+@@ -1677,6 +1708,40 @@
  
  	color  = vmp_pcpu->start_color;
  
@@ -81,7 +79,6 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +				vm_page_t cmem;
 +				vm_page_queue_remove_first(&uke_cma_free_q, cmem, vmp_pageq);
 +				uke_cma_free_count--;
-+				VM_COUNTER_DEC(&vm_page_free_count);
 +				if (is_fallback) { uke_cma_fallback_count++; }
 +				else { uke_cma_user_alloc_count++; }
 +				cmem->vmp_q_state = q_state;
@@ -97,7 +94,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* Get the pages. */
  	while (list.vmpl_count < num_pages) {
  		uint32_t        color_offset = 1;
-@@ -2156,6 +2224,7 @@
+@@ -2156,6 +2221,7 @@
  	queue_init(&purgeable_nonvolatile_queue);
  
  	vm_page_free_queue_init(&vm_page_queue_free);
@@ -105,7 +102,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  #if XNU_VM_HAS_LOPAGE
  	vm_page_queue_init(&vm_lopage_queue_free);
  #endif /* XNU_VM_HAS_LOPAGE */
-@@ -2379,6 +2448,35 @@
+@@ -2379,6 +2445,36 @@
  #endif
  	vm_page_wire_count_initial = vm_page_wire_count;
  
@@ -126,6 +123,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +					    VM_MEMORY_CLASS_REGULAR, VM_PAGE_GET_COLOR_PNUM(cp));
 +					vm_page_queue_remove(cq, cm, vmp_pageq);
 +					VM_COUNTER_DEC(&vm_page_queue_free.vmpfq_count);
++					VM_COUNTER_DEC(&vm_page_free_count);
 +					vm_page_queue_enter(&uke_cma_free_q, cm, vmp_pageq);
 +					uke_cma_free_count++;
 +				}
@@ -141,7 +139,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* capture this for later use */
  	booter_size = ml_get_booter_memory_size();
  
-@@ -5266,7 +5364,10 @@
+@@ -5266,7 +5362,10 @@
  	}
  #endif
  
@@ -153,15 +151,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  		thread_wakeup(&vm_page_free_wanted);
  	}
  
-@@ -7407,6 +7508,7 @@
- 	    (unsigned int) -1,
- 	    VM_PAGE_NULL, FALSE);
- #endif /* XNU_VM_HAS_LOPAGE */
-+	npages += uke_cma_free_count;
- 	if (npages != vm_page_free_count || nlopages != vm_lopage_free_count) {
- 		panic("vm_page_verify_free_lists:  "
- 		    "npages %u free_count %d nlopages %u lo_free_count %u",
-@@ -7641,6 +7743,9 @@
+@@ -7641,6 +7740,9 @@
  			copy_page_options |= cppvCopyTags;
  		}
  #endif /* HAS_MTE */
@@ -171,7 +161,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  		/* page is not reusable, we need to allocate a new page
  		 * and move its contents there.
  		 */
-@@ -7817,6 +7922,9 @@
+@@ -7817,6 +7919,9 @@
  				grab_options |= VM_PAGE_GRAB_MTE;
  			}
  #endif /* HAS_MTE */
@@ -181,6 +171,18 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			m2 = vm_page_grab_options(grab_options);
  
  			if (m2 == VM_PAGE_NULL) {
+@@ -8041,7 +8146,10 @@
+ 
+ 			VM_PAGE_CHECK(m);
+ 			if (m->vmp_q_state == VM_PAGE_ON_FREE_Q) {
+-				free_considered++;
++				if (uke_gunyah_cma_min_pnum == 0 ||
++				    VM_PAGE_GET_PHYS_PAGE(m) < uke_gunyah_cma_min_pnum) {
++					free_considered++;
++				}
+ 			} else {
+ 				/*
+ 				 * This page is not free.
 @@ -8763,6 +8871,9 @@
  			if (flags & KMA_NOPAGEWAIT) {
  				options |= VM_PAGE_GRAB_NOPAGEWAIT;

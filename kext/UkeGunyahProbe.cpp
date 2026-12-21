@@ -20,11 +20,18 @@
 #include "UkeGunyahAbi.h"
 
 extern "C" void uke_gunyah_service_publish(void) __attribute__((weak_import));
+extern "C" uint64_t uke_gunyah_cma_info(void) __attribute__((weak_import));
+extern "C" kern_return_t uke_gunyah_cma_alloc_contig(uint64_t size_bytes,
+                                                     uint64_t *phys_out,
+                                                     uint64_t *va_out,
+                                                     void **handle_out) __attribute__((weak_import));
+extern "C" void uke_gunyah_cma_free_contig(void *handle) __attribute__((weak_import));
 
 static constexpr unsigned kMaxGuestChunks = 2048u;
 
 struct UkeGunyahChunk {
     IOBufferMemoryDescriptor *buf;
+    void *cmaHandle;
     uint64_t phys;
     uint8_t *va;
     uint64_t size;
@@ -32,6 +39,7 @@ struct UkeGunyahChunk {
     bool prepared;
     bool scmAssigned;
     bool fromPool;
+    bool fromCma;
 };
 
 struct UkeGunyahVm {
@@ -957,7 +965,12 @@ void teardownVmLocked(UkeGunyahVm *vm, uint64_t *maskOut, int32_t *lastErrOut) {
             }
         }
         if (!chunkUnassigned) allMainUnassigned = false;
-        if (!c.fromPool && c.buf && mainReclaimed && chunkUnassigned) {
+        if (c.fromCma && c.cmaHandle && mainReclaimed && chunkUnassigned) {
+            if (uke_gunyah_cma_free_contig) uke_gunyah_cma_free_contig(c.cmaHandle);
+            c.cmaHandle = nullptr;
+            c.va = nullptr;
+            c.phys = 0;
+        } else if (!c.fromPool && c.buf && mainReclaimed && chunkUnassigned) {
             if (c.prepared) c.buf->complete();
             c.buf->release();
             c.buf = nullptr;
@@ -1072,7 +1085,10 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
             vm->usesPool = false;
         }
         for (unsigned i = 0; i < vm->chunkCount; ++i) {
-            if (!vm->chunks[i].fromPool && vm->chunks[i].buf) {
+            if (vm->chunks[i].fromCma && vm->chunks[i].cmaHandle) {
+                if (uke_gunyah_cma_free_contig) uke_gunyah_cma_free_contig(vm->chunks[i].cmaHandle);
+                vm->chunks[i].cmaHandle = nullptr;
+            } else if (!vm->chunks[i].fromPool && vm->chunks[i].buf) {
                 if (vm->chunks[i].prepared) vm->chunks[i].buf->complete();
                 vm->chunks[i].buf->release();
                 vm->chunks[i].buf = nullptr;
@@ -1081,10 +1097,49 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
         vm->chunkCount = 0;
     };
 
-    // Fast path: borrow from pre-reserved physical pool (up to ramSize) and dynamically top-up any remainder.
+    // Fast path 0: XNU pseudo-CMA (opt-in via uke-gunyah-cma.patch + gunyah-cma-mb=2048).
+    // Allocates 64 MiB -> 8 MiB contiguous chunks via cpm_allocate() + vm_page_relocate()
+    // and returns 100% of pages to macOS immediately on VM destroy.
     uint64_t allocated = 0;
+    if (uke_gunyah_cma_info && uke_gunyah_cma_alloc_contig && uke_gunyah_cma_free_contig &&
+        uke_gunyah_cma_info() >= ramSize) {
+        static constexpr uint64_t kCmaSizes[4] = {
+            64ULL * 1024 * 1024, 32ULL * 1024 * 1024,
+            16ULL * 1024 * 1024,  8ULL * 1024 * 1024
+        };
+        while (allocated < ramSize && vm->chunkCount < kMaxGuestChunks) {
+            const uint64_t rem = ramSize - allocated;
+            uint64_t cpa = 0, cva = 0;
+            void *ch = nullptr;
+            uint64_t got = 0;
+            for (unsigned ci = 0; ci < 4u; ++ci) {
+                const uint64_t sz = kCmaSizes[ci];
+                if (sz > rem) continue;
+                if (uke_gunyah_cma_alloc_contig(sz, &cpa, &cva, &ch) == KERN_SUCCESS && ch && cpa && cva) {
+                    got = sz;
+                    break;
+                }
+            }
+            if (got == 0) break;
+            memset(reinterpret_cast<void *>(cva), 0, static_cast<size_t>(got));
+            UkeGunyahChunk &c = vm->chunks[vm->chunkCount++];
+            c.buf = nullptr;
+            c.cmaHandle = ch;
+            c.phys = cpa;
+            c.va = reinterpret_cast<uint8_t *>(cva);
+            c.size = got;
+            c.guestOff = allocated;
+            c.prepared = true;
+            c.scmAssigned = false;
+            c.fromPool = false;
+            c.fromCma = true;
+            allocated += got;
+        }
+    }
+
+    // Fast path 1: borrow from pre-reserved physical pool (up to ramSize) and dynamically top-up any remainder.
     IOLockLock(gEnv.lock);
-    if (!gEnv.poolInUse && gEnv.poolCount > 0) {
+    if (allocated < ramSize && !gEnv.poolInUse && gEnv.poolCount > 0) {
         gEnv.poolInUse = true;
         vm->usesPool = true;
         for (unsigned i = 0; i < gEnv.poolCount && allocated < ramSize && vm->chunkCount < kMaxGuestChunks; ++i) {

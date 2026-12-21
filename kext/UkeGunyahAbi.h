@@ -35,10 +35,10 @@ enum UkeGunyahMemType {
     kUkeGunyahMemTypeRam = 1, // MEM_SHARE main Guest RAM (zero-copy single-chunk mapping for virtio DMA)
 };
 
-// Defaults & limits (ABI v2: 512 MiB RAM via MEM_APPEND, 16 MiB SHM DMA pool, 4 vCPUs, 8 Doorbells)
+// Defaults & limits (ABI v2.1: up to 2048 MiB RAM via pseudo-CMA / MEM_APPEND, 16 MiB SHM DMA pool, 4 vCPUs, 8 Doorbells)
 #define UKE_GUNYAH_DEFAULT_IPA_BASE  0x80000000ULL
 #define UKE_GUNYAH_DEFAULT_RAM_SIZE  (2ULL * 1024ULL * 1024ULL)
-#define UKE_GUNYAH_MAX_RAM_SIZE      (512ULL * 1024ULL * 1024ULL)
+#define UKE_GUNYAH_MAX_RAM_SIZE      (2048ULL * 1024ULL * 1024ULL)
 #define UKE_GUNYAH_DEFAULT_SHM_SIZE  16384ULL
 #define UKE_GUNYAH_MAX_SHM_SIZE      (16ULL * 1024ULL * 1024ULL)
 #define UKE_GUNYAH_MAX_VCPUS         4u

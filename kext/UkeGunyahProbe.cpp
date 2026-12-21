@@ -1099,21 +1099,23 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
     };
 
     // Fast path 0: XNU pseudo-CMA (opt-in via uke-gunyah-cma.patch + gunyah-cma-mb=2048).
-    // Allocates 64 MiB -> 8 MiB contiguous chunks via cpm_allocate() + vm_page_relocate()
+    // Allocates 64 MiB -> 4 MiB contiguous chunks via cpm_allocate() + vm_page_relocate()
     // and returns 100% of pages to macOS immediately on VM destroy.
     uint64_t allocated = 0;
-    if (uke_gunyah_cma_info && uke_gunyah_cma_alloc_contig && uke_gunyah_cma_free_contig &&
-        uke_gunyah_cma_info() >= ramSize) {
-        static constexpr uint64_t kCmaSizes[4] = {
+    const uint64_t cmaCap = (uke_gunyah_cma_info && uke_gunyah_cma_alloc_contig && uke_gunyah_cma_free_contig)
+        ? uke_gunyah_cma_info() : 0ULL;
+    if (cmaCap >= ramSize) {
+        static constexpr uint64_t kCmaSizes[5] = {
             64ULL * 1024 * 1024, 32ULL * 1024 * 1024,
-            16ULL * 1024 * 1024,  8ULL * 1024 * 1024
+            16ULL * 1024 * 1024,  8ULL * 1024 * 1024,
+             4ULL * 1024 * 1024
         };
         while (allocated < ramSize && vm->chunkCount < kMaxGuestChunks) {
             const uint64_t rem = ramSize - allocated;
             uint64_t cpa = 0, cva = 0;
             void *ch = nullptr;
             uint64_t got = 0;
-            for (unsigned ci = 0; ci < 4u; ++ci) {
+            for (unsigned ci = 0; ci < 5u; ++ci) {
                 const uint64_t sz = kCmaSizes[ci];
                 if (sz > rem) continue;
                 if (uke_gunyah_cma_alloc_contig(sz, &cpa, &cva, &ch) == KERN_SUCCESS && ch && cpa && cva) {
@@ -1135,6 +1137,17 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
             c.fromPool = false;
             c.fromCma = true;
             allocated += got;
+        }
+        IOLog("UKE GUNYAH: CMA alloc target=%lluM got=%lluM chunks=%u (cap=%lluM)\n",
+              static_cast<unsigned long long>(ramSize >> 20),
+              static_cast<unsigned long long>(allocated >> 20),
+              vm->chunkCount,
+              static_cast<unsigned long long>(cmaCap >> 20));
+        if (allocated < ramSize) {
+            // Fail fast instead of falling into slow 512-chunk IOBufferMemoryDescriptor scans.
+            freeAllChunks();
+            IOFree(vm, sizeof(*vm));
+            return kIOReturnNoMemory;
         }
     }
 

@@ -1,56 +1,104 @@
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 12:46:24.258809265 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 12:46:24.278281919 +0800
-@@ -955,6 +955,13 @@
+--- a/osfmk/vm/vm_resident.c	2026-12-21 13:07:32.299682831 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 13:07:32.303823964 +0800
+@@ -955,6 +955,21 @@
  
  #endif /* CONFIG_SPTM */
  
-+/* Opt-in high-RAM movable/pseudo-CMA window (boot-arg: gunyah-cma-mb=64..2048). */
++/*
++ * Opt-in high-RAM true-isolation movable/pseudo-CMA queue (boot-arg: gunyah-cma-mb=64..2048).
++ * Pages >= uke_gunyah_cma_min_pnum live on uke_cma_free_q (isolated right after pmap_startup).
++ * Per-CPU magazines and kernel/wired allocations stay in low RAM (keeping a 512 MiB low-RAM
++ * cushion), while normal user/cache allocations spill seamlessly into uke_cma_free_q.
++ */
 +#define VM_PAGE_GRAB_NO_CMA ((vm_grab_options_t)0x00080000)
-+static ppnum_t          uke_gunyah_cma_min_pnum = 0;
-+static ppnum_t          uke_gunyah_cma_max_pnum = 0;
-+static unsigned int     uke_gunyah_cma_start_idx = 0;
-+static unsigned int     uke_gunyah_cma_mb = 0;
++#define UKE_CMA_LOW_CUSHION_PAGES (32768u) /* 512 MiB at 16 KiB pages */
++static ppnum_t              uke_gunyah_cma_min_pnum = 0;
++static ppnum_t              uke_gunyah_cma_max_pnum = 0;
++static unsigned int         uke_gunyah_cma_start_idx = 0;
++static unsigned int         uke_gunyah_cma_mb = 0;
++static vm_page_queue_head_t uke_cma_free_q;
++static unsigned int         uke_cma_free_count = 0;
 +
  __attribute__((always_inline))
  void
  vm_page_free_queue_enter(vm_memory_class_t class, vm_page_t mem, ppnum_t pnum)
-@@ -1030,6 +1037,10 @@
+@@ -1030,6 +1045,14 @@
  	}
  #endif /* HAS_MTE */
  
-+	if (class == VM_MEMORY_CLASS_REGULAR && uke_gunyah_cma_min_pnum != 0) {
-+		enter_first = (pnum < uke_gunyah_cma_min_pnum);
++	if (__improbable(class == VM_MEMORY_CLASS_REGULAR &&
++	    uke_gunyah_cma_min_pnum != 0 && pnum >= uke_gunyah_cma_min_pnum)) {
++		vm_page_queue_enter(&uke_cma_free_q, mem, vmp_pageq);
++		uke_cma_free_count++;
++		VM_COUNTER_INC(&vm_page_free_count);
++		return;
 +	}
 +
  	color = VM_PAGE_GET_COLOR_PNUM(pnum);
  	queue = vm_page_free_queue_for_class(class, color);
  #if CONFIG_SPTM
-@@ -1715,6 +1726,23 @@
- 		} else
- #endif /* !defined(__x86_64__) */
- 		{
-+			if (__improbable(class == VM_MEMORY_CLASS_REGULAR &&
-+			    uke_gunyah_cma_min_pnum != 0 && (options & VM_PAGE_GRAB_NO_CMA))) {
-+				vm_page_t head = (vm_page_t)vm_page_queue_first(queue);
-+				if (VM_PAGE_GET_PHYS_PAGE(head) >= uke_gunyah_cma_min_pnum) {
-+					unsigned int sc = color;
-+					for (unsigned int tr = 1; tr < vm_colors; tr++) {
-+						sc = (sc + 1) & vm_color_mask;
-+						vm_page_queue_t q2 = vm_page_free_queue_for_class(class, sc);
-+						if (!vm_page_queue_empty(q2) &&
-+						    VM_PAGE_GET_PHYS_PAGE((vm_page_t)vm_page_queue_first(q2)) < uke_gunyah_cma_min_pnum) {
-+							queue = q2;
-+							color = sc;
-+							break;
-+						}
-+					}
-+				}
+@@ -1594,6 +1617,14 @@
+ 	}
+ #endif /* HAS_MTE */
+ 
++	if (__improbable(class == VM_MEMORY_CLASS_REGULAR &&
++	    uke_gunyah_cma_min_pnum != 0 && pnum >= uke_gunyah_cma_min_pnum)) {
++		vm_page_queue_remove(&uke_cma_free_q, mem, vmp_pageq);
++		uke_cma_free_count--;
++		VM_COUNTER_DEC(&vm_page_free_count);
++		return;
++	}
++
+ 	color = VM_PAGE_GET_COLOR_PNUM(pnum);
+ 	queue = vm_page_free_queue_for_class(class, color);
+ #if CONFIG_SPTM
+@@ -1677,6 +1708,36 @@
+ 
+ 	color  = vmp_pcpu->start_color;
+ 
++	if (__improbable(class == VM_MEMORY_CLASS_REGULAR && uke_gunyah_cma_min_pnum != 0)) {
++		unsigned int low_avail = vm_page_queue_free.vmpfq_count;
++		bool want_cma = false;
++		if (low_avail == 0) {
++			/* Emergency fallback (never for PRIME so per-CPU magazines stay 100% low-RAM). */
++			if ((options & VM_PAGE_GRAB_PRIME) != 0) {
++				return list;
 +			}
- 			/* Other targets default to rotating colors after each pop. */
- 			vm_page_queue_remove_first(queue, mem, vmp_pageq);
- 		}
-@@ -2379,6 +2407,22 @@
++			want_cma = true;
++		} else if (!(options & (VM_PAGE_GRAB_NO_CMA | VM_PAGE_GRAB_PRIME)) &&
++		    low_avail < UKE_CMA_LOW_CUSHION_PAGES && uke_cma_free_count > 0) {
++			/* Preserve 512 MiB low-RAM cushion for kernel/wired by spilling user allocs to CMA. */
++			want_cma = true;
++		}
++		if (want_cma) {
++			if (uke_cma_free_count > 0 && !vm_page_queue_empty(&uke_cma_free_q)) {
++				vm_page_t cmem;
++				vm_page_queue_remove_first(&uke_cma_free_q, cmem, vmp_pageq);
++				uke_cma_free_count--;
++				VM_COUNTER_DEC(&vm_page_free_count);
++				cmem->vmp_q_state = q_state;
++				vm_page_list_push(&list, cmem);
++			}
++			return list;
++		}
++		if (num_pages > low_avail) {
++			num_pages = low_avail;
++		}
++	}
++
+ 	/* Get the pages. */
+ 	while (list.vmpl_count < num_pages) {
+ 		uint32_t        color_offset = 1;
+@@ -2156,6 +2217,7 @@
+ 	queue_init(&purgeable_nonvolatile_queue);
+ 
+ 	vm_page_free_queue_init(&vm_page_queue_free);
++	vm_page_queue_init(&uke_cma_free_q);
+ #if XNU_VM_HAS_LOPAGE
+ 	vm_page_queue_init(&vm_lopage_queue_free);
+ #endif /* XNU_VM_HAS_LOPAGE */
+@@ -2379,6 +2441,35 @@
  #endif
  	vm_page_wire_count_initial = vm_page_wire_count;
  
@@ -63,8 +111,21 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +			uke_gunyah_cma_start_idx = vm_pages_count - (unsigned int)want;
 +			uke_gunyah_cma_min_pnum = VM_PAGE_GET_PHYS_PAGE(vm_page_get(uke_gunyah_cma_start_idx));
 +			uke_gunyah_cma_max_pnum = VM_PAGE_GET_PHYS_PAGE(vm_page_get(vm_pages_count - 1)) + 1;
-+			printf("vm_page_bootstrap: gunyah-cma=%u MiB pnum=[0x%x..0x%x) start_idx=%u\n",
-+			    uke_gunyah_cma_mb, uke_gunyah_cma_min_pnum, uke_gunyah_cma_max_pnum, uke_gunyah_cma_start_idx);
++			for (unsigned int ci = uke_gunyah_cma_start_idx; ci < vm_pages_count; ci++) {
++				vm_page_t cm = vm_page_get(ci);
++				if (cm->vmp_q_state == VM_PAGE_ON_FREE_Q) {
++					ppnum_t cp = VM_PAGE_GET_PHYS_PAGE(cm);
++					vm_page_queue_t cq = vm_page_free_queue_for_class(
++					    VM_MEMORY_CLASS_REGULAR, VM_PAGE_GET_COLOR_PNUM(cp));
++					vm_page_queue_remove(cq, cm, vmp_pageq);
++					VM_COUNTER_DEC(&vm_page_queue_free.vmpfq_count);
++					vm_page_queue_enter(&uke_cma_free_q, cm, vmp_pageq);
++					uke_cma_free_count++;
++				}
++			}
++			printf("vm_page_bootstrap: gunyah-cma=%u MiB pnum=[0x%x..0x%x) isolated=%u low_free=%u\n",
++			    uke_gunyah_cma_mb, uke_gunyah_cma_min_pnum, uke_gunyah_cma_max_pnum,
++			    uke_cma_free_count, vm_page_queue_free.vmpfq_count);
 +		} else {
 +			uke_gunyah_cma_mb = 0;
 +		}
@@ -73,7 +134,35 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* capture this for later use */
  	booter_size = ml_get_booter_memory_size();
  
-@@ -8763,6 +8807,9 @@
+@@ -7407,6 +7498,7 @@
+ 	    (unsigned int) -1,
+ 	    VM_PAGE_NULL, FALSE);
+ #endif /* XNU_VM_HAS_LOPAGE */
++	npages += uke_cma_free_count;
+ 	if (npages != vm_page_free_count || nlopages != vm_lopage_free_count) {
+ 		panic("vm_page_verify_free_lists:  "
+ 		    "npages %u free_count %d nlopages %u lo_free_count %u",
+@@ -7641,6 +7733,9 @@
+ 			copy_page_options |= cppvCopyTags;
+ 		}
+ #endif /* HAS_MTE */
++		if (uke_gunyah_cma_min_pnum != 0 && reloc_reason == VM_RELOCATE_REASON_CONTIGUOUS) {
++			grab_options |= VM_PAGE_GRAB_NO_CMA;
++		}
+ 		/* page is not reusable, we need to allocate a new page
+ 		 * and move its contents there.
+ 		 */
+@@ -7817,6 +7912,9 @@
+ 				grab_options |= VM_PAGE_GRAB_MTE;
+ 			}
+ #endif /* HAS_MTE */
++			if (uke_gunyah_cma_min_pnum != 0 && reloc_reason == VM_RELOCATE_REASON_CONTIGUOUS) {
++				grab_options |= VM_PAGE_GRAB_NO_CMA;
++			}
+ 			m2 = vm_page_grab_options(grab_options);
+ 
+ 			if (m2 == VM_PAGE_NULL) {
+@@ -8763,6 +8861,9 @@
  			if (flags & KMA_NOPAGEWAIT) {
  				options |= VM_PAGE_GRAB_NOPAGEWAIT;
  			}
@@ -83,7 +172,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			if (flags & KMA_LOMEM) {
  				mem = vm_page_grablo(options);
  			} else {
-@@ -12173,3 +12220,72 @@
+@@ -12173,3 +12274,72 @@
   */
  uint64_t ecc_panic_physical_address = 0;
  
@@ -111,7 +200,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +	const ppnum_t align_mask = (size_bytes >= (2ULL << 20))
 +	    ? (ppnum_t)(((2ULL << 20) >> PAGE_SHIFT) - 1) : 0;
 +
-+	for (int attempt = 0; attempt < 3; attempt++) {
++	for (int attempt = 0; attempt < 4; attempt++) {
 +		if (uke_gunyah_cma_start_idx > 0) {
 +			vm_page_find_contiguous_last_idx = uke_gunyah_cma_start_idx;
 +		}
@@ -131,7 +220,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +		} else {
 +			vm_free_page_unlock();
 +		}
-+		assert_wait_timeout((event_t)&uke_gunyah_cma_mb, THREAD_UNINT, 20, 1000 * NSEC_PER_USEC);
++		assert_wait_timeout((event_t)&uke_gunyah_cma_mb, THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
 +		thread_block(THREAD_CONTINUE_NULL);
 +	}
 +	return KERN_NO_SPACE;

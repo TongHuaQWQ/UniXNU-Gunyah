@@ -1,6 +1,6 @@
 diff -ruN a/osfmk/kern/host.c b/osfmk/kern/host.c
---- a/osfmk/kern/host.c	2026-12-21 19:17:13.851161901 +0800
-+++ b/osfmk/kern/host.c	2026-12-21 19:17:13.854188354 +0800
+--- a/osfmk/kern/host.c	2026-12-21 20:00:36.662088695 +0800
++++ b/osfmk/kern/host.c	2026-12-21 20:00:36.666753073 +0800
 @@ -464,7 +464,8 @@
  
  		stat32 = (vm_statistics_t)info;
@@ -22,8 +22,8 @@ diff -ruN a/osfmk/kern/host.c b/osfmk/kern/host.c
  
  	local_q_internal_count = 0;
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 19:17:13.850704362 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 19:17:13.854063055 +0800
+--- a/osfmk/vm/vm_resident.c	2026-12-21 20:00:36.661761598 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 20:00:36.666582632 +0800
 @@ -955,6 +955,23 @@
  
  #endif /* CONFIG_SPTM */
@@ -35,7 +35,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 + * cushion), while normal user/cache allocations spill seamlessly into uke_cma_free_q.
 + */
 +#define VM_PAGE_GRAB_NO_CMA ((vm_grab_options_t)0x00080000)
-+#define UKE_CMA_LOW_CUSHION_PAGES (8192u) /* 128 MiB at 16 KiB pages */
++#define UKE_CMA_LOW_CUSHION_PAGES (16384u) /* 256 MiB at 16 KiB pages (4x vm_page_free_target) */
 +static ppnum_t              uke_gunyah_cma_min_pnum = 0;
 +static ppnum_t              uke_gunyah_cma_max_pnum = 0;
 +static unsigned int         uke_gunyah_cma_start_idx = 0;
@@ -162,7 +162,55 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* capture this for later use */
  	booter_size = ml_get_booter_memory_size();
  
-@@ -7641,6 +7737,9 @@
+@@ -5303,6 +5399,24 @@
+ 	return mem;
+ }
+ 
++__attribute__((noinline))
++static vm_page_t
++vm_page_grab_cma(void)
++{
++	vm_page_t cmem = VM_PAGE_NULL;
++
++	vm_free_page_lock_spin();
++	if (uke_cma_free_count > 0 && !vm_page_queue_empty(&uke_cma_free_q)) {
++		vm_page_queue_remove_first(&uke_cma_free_q, cmem, vmp_pageq);
++		uke_cma_free_count--;
++		uke_cma_user_alloc_count++;
++		cmem->vmp_q_state = VM_PAGE_NOT_ON_Q;
++		VM_PAGE_ZERO_PAGEQ_ENTRY(cmem);
++	}
++	vm_free_page_unlock();
++	return cmem;
++}
++
+ __mockable vm_page_t
+ vm_page_grab_options(vm_grab_options_t options)
+ {
+@@ -5317,6 +5431,22 @@
+ 	}
+ 
+ restart:
++	if (__improbable(uke_gunyah_cma_min_pnum != 0 &&
++	    uke_cma_free_count > 0 &&
++	    vm_page_free_count < UKE_CMA_LOW_CUSHION_PAGES &&
++	    !(options & (VM_PAGE_GRAB_NO_CMA | VM_PAGE_GRAB_PRIME | VM_PAGE_GRAB_VM_PRIV)) &&
++	    current_task() != TASK_NULL && current_task() != kernel_task)) {
++#if HAS_MTE
++		if (!(options & VM_PAGE_GRAB_MTE))
++#endif
++		{
++			mem = vm_page_grab_cma();
++			if (mem != VM_PAGE_NULL) {
++				return vm_page_grab_finalize(options, mem);
++			}
++		}
++	}
++
+ 	/*
+ 	 *	Step 1: look at the CPU magazines.
+ 	 */
+@@ -7641,6 +7771,9 @@
  			copy_page_options |= cppvCopyTags;
  		}
  #endif /* HAS_MTE */
@@ -172,7 +220,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  		/* page is not reusable, we need to allocate a new page
  		 * and move its contents there.
  		 */
-@@ -7817,6 +7916,9 @@
+@@ -7817,6 +7950,9 @@
  				grab_options |= VM_PAGE_GRAB_MTE;
  			}
  #endif /* HAS_MTE */
@@ -182,7 +230,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			m2 = vm_page_grab_options(grab_options);
  
  			if (m2 == VM_PAGE_NULL) {
-@@ -8041,7 +8143,10 @@
+@@ -8041,7 +8177,10 @@
  
  			VM_PAGE_CHECK(m);
  			if (m->vmp_q_state == VM_PAGE_ON_FREE_Q) {
@@ -194,7 +242,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			} else {
  				/*
  				 * This page is not free.
-@@ -8763,6 +8868,9 @@
+@@ -8763,6 +8902,9 @@
  			if (flags & KMA_NOPAGEWAIT) {
  				options |= VM_PAGE_GRAB_NOPAGEWAIT;
  			}
@@ -204,7 +252,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			if (flags & KMA_LOMEM) {
  				mem = vm_page_grablo(options);
  			} else {
-@@ -12173,3 +12281,103 @@
+@@ -12173,3 +12315,103 @@
   */
  uint64_t ecc_panic_physical_address = 0;
  

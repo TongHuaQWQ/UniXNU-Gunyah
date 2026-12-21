@@ -36,7 +36,7 @@
 #define VIRTIO_NET_F_MAC           (1ULL << 5)
 #define VIRTIO_NET_F_STATUS        (1ULL << 16)
 #define VIRTIO_NET_S_LINK_UP       1u
-#define UKE_VNET_Q_MAX             32u // Must be >= 2 + MAX_SKB_FRAGS (19) so Linux virtio_net never deadlocks TX queue
+#define UKE_VNET_Q_MAX             64u // >= 2 + MAX_SKB_FRAGS (19); deeper ring with 4 MiB SHM prevents TX drops
 #define UKE_VNET_HDR_LEN           12u // struct virtio_net_hdr_v1
 
 typedef struct {
@@ -141,14 +141,17 @@ static inline void uke_vnet_setup_macos_nat(const char *ifname) {
     char cmd[1024];
     snprintf(cmd, sizeof(cmd),
              "ifconfig %s inet 10.0.2.2 10.0.2.15 netmask 255.255.255.0 mtu 1500 up >/dev/null 2>&1; "
+             "route -n delete -host 10.0.2.15 >/dev/null 2>&1 || true; "
+             "route -n add -host 10.0.2.15 -interface %s >/dev/null 2>&1 || true; "
              "route -n delete -net 10.0.2.0/24 >/dev/null 2>&1 || true; "
-             "route -n add -net 10.0.2.0/24 -interface %s >/dev/null 2>&1; "
-             "sysctl -w net.inet.ip.forwarding=1 >/dev/null 2>&1; "
+             "route -n add -net 10.0.2.0/24 -interface %s >/dev/null 2>&1 || true; "
+             "sysctl -w net.inet.ip.forwarding=1 >/dev/null 2>&1 || true; "
              "EXT_IF=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}'); "
-             "[ -n \"$EXT_IF\" ] || EXT_IF=en0; "
-             "printf 'nat on %%s from 10.0.2.0/24 to any -> (%%s)\\npass all\\n' \"$EXT_IF\" \"$EXT_IF\" | pfctl -ef - >/dev/null 2>&1 || true; "
-             "pfctl -e >/dev/null 2>&1 || true",
-             ifname, ifname);
+             "if [ -n \"$EXT_IF\" ]; then "
+             "  printf 'nat on %%s from 10.0.2.0/24 to any -> (%%s)\\npass all\\n' \"$EXT_IF\" \"$EXT_IF\" | pfctl -ef - >/dev/null 2>&1 || true; "
+             "  pfctl -e >/dev/null 2>&1 || true; "
+             "fi",
+             ifname, ifname, ifname);
     (void)system(cmd);
 }
 #endif

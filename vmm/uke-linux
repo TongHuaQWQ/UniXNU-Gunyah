@@ -1,12 +1,13 @@
 #!/bin/sh
-# One-command launcher for Persistent Alpine Linux ARM64 on Gunyah EL2 (macOS uke)
+# One-command WSL-style launcher for Persistent Alpine Linux ARM64 on Gunyah EL2 (macOS uke)
 #
 # Usage:
-#   uke-linux                 Start VM silently in background (if needed) & enter native SSH terminal
-#   uke-linux exec <cmd...>   Run a command inside Alpine via SSH
+#   uke-linux                 Start VM silently & enter instant WSL-style Linux shell (100% offline-capable, multi-tab)
+#   uke-linux exec <cmd...>   Run a command inside Alpine
+#   uke-linux attach          Attach directly to raw serial Unix socket (Ctrl-] to detach)
 #   uke-linux status          Show VM status
-#   uke-linux stop            Cleanly sync & power off the background VM
-#   uke-linux --console       Run VM interactively on serial console (debug mode)
+#   uke-linux stop            Cleanly sync & power off the background VM (100% offline-capable)
+#   uke-linux --console       Run VM interactively in foreground on serial console (debug mode)
 set -e
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -23,16 +24,17 @@ DISK="/Users/Shared/linux/alpine-rootfs.ext4"
 KEY="/Users/Shared/linux/vm_id_ed25519"
 PIDFILE="/tmp/uke-linux-vm.pid"
 LOGFILE="/tmp/uke-linux-vm.log"
+SOCKFILE="/tmp/uke-linux-tty.sock"
 GUEST_IP="10.0.2.15"
-MEM_MB="${UKE_LINUX_MEM_MB:-64}"
-CPUS="${UKE_LINUX_CPUS:-2}"
+MEM_MB="${UKE_LINUX_MEM_MB:-1024}"
+CPUS="${UKE_LINUX_CPUS:-4}"
 SHARE_DIR="${UKE_LINUX_SHARE:-/Users/Shared}"
 SHARE_ARGS=""
 if [ -n "$SHARE_DIR" ] && [ "$SHARE_DIR" != "none" ] && [ -d "$SHARE_DIR" ]; then
     SHARE_ARGS="--share ${SHARE_DIR}:hostshare"
 fi
 
-SSH_OPTS="-i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=2 -o BatchMode=yes"
+SSH_OPTS="-q -4 -i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=2 -o BatchMode=yes -o GSSAPIAuthentication=no"
 
 vm_pid() {
     if [ -f "$PIDFILE" ]; then
@@ -50,30 +52,44 @@ start_daemon() {
     if [ -n "$p" ]; then
         return 0
     fi
+    rm -f "$SOCKFILE"
     NOW_EPOCH="$(date +%s)"
     nohup "$VMM" linux "$IMG" \
         --mem-mb "$MEM_MB" --cpus "$CPUS" \
         --disk "$DISK" --net $SHARE_ARGS \
+        --console-sock "$SOCKFILE" \
         --cmdline "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 root=/dev/vda rw init=/sbin/uke-init uke.daemon=1 uke_epoch=${NOW_EPOCH}" \
         >"$LOGFILE" 2>&1 </dev/null &
     echo "$!" > "$PIDFILE"
 
     i=0
-    while [ "$i" -lt 40 ]; do
+    while [ "$i" -lt 60 ]; do
         if ! kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
             echo "uke-linux: VM exited unexpectedly. Log tail:" >&2
             tail -n 20 "$LOGFILE" >&2
-            rm -f "$PIDFILE"
+            rm -f "$PIDFILE" "$SOCKFILE"
             return 1
         fi
+        if [ -S "$SOCKFILE" ] && grep -q "UKE_DAEMON_READY" "$LOGFILE" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.2
+        i=$((i + 1))
+    done
+    echo "uke-linux: timed out waiting for VM console readiness. Log tail:" >&2
+    tail -n 20 "$LOGFILE" >&2
+    return 1
+}
+
+wait_ssh() {
+    i=0
+    while [ "$i" -lt 25 ]; do
         if ssh $SSH_OPTS "root@${GUEST_IP}" true >/dev/null 2>&1; then
             return 0
         fi
-        sleep 0.25
+        sleep 0.2
         i=$((i + 1))
     done
-    echo "uke-linux: timed out waiting for SSH on ${GUEST_IP}:22. Log tail:" >&2
-    tail -n 20 "$LOGFILE" >&2
     return 1
 }
 
@@ -81,7 +97,7 @@ case "${1:-}" in
     status)
         p=$(vm_pid)
         if [ -n "$p" ]; then
-            echo "uke-linux: running (pid=$p, ssh=root@${GUEST_IP}, log=$LOGFILE)"
+            echo "uke-linux: running (pid=$p, sock=$SOCKFILE, ssh=root@${GUEST_IP}, log=$LOGFILE)"
         else
             echo "uke-linux: stopped"
         fi
@@ -90,12 +106,18 @@ case "${1:-}" in
         p=$(vm_pid)
         if [ -z "$p" ]; then
             echo "uke-linux: already stopped"
-            rm -f "$PIDFILE"
+            rm -f "$PIDFILE" "$SOCKFILE"
             exit 0
         fi
-        ssh $SSH_OPTS -o ServerAliveInterval=1 -o ServerAliveCountMax=2 "root@${GUEST_IP}" \
-            "sh -c 'sleep 0.2; sync; mount -o remount,ro / 2>/dev/null || true; poweroff -f' >/dev/null 2>&1 &" \
-            >/dev/null 2>&1 || kill -TERM "$p" 2>/dev/null || true
+        if ! ssh $SSH_OPTS -o ServerAliveInterval=1 -o ServerAliveCountMax=2 "root@${GUEST_IP}" \
+            "sh -c 'sleep 0.1; sync; mount -o remount,ro / 2>/dev/null || true; poweroff -f' >/dev/null 2>&1 &" \
+            >/dev/null 2>&1; then
+            if [ -S "$SOCKFILE" ]; then
+                "$VMM" send "$SOCKFILE" " sync; mount -o remount,ro / 2>/dev/null || true; poweroff -f" >/dev/null 2>&1 || true
+            else
+                kill -TERM "$p" 2>/dev/null || true
+            fi
+        fi
         i=0
         while [ "$i" -lt 30 ] && kill -0 "$p" 2>/dev/null; do
             sleep 0.2
@@ -104,7 +126,7 @@ case "${1:-}" in
         if kill -0 "$p" 2>/dev/null; then
             kill -KILL "$p" 2>/dev/null || true
         fi
-        rm -f "$PIDFILE"
+        rm -f "$PIDFILE" "$SOCKFILE"
         echo "uke-linux: stopped cleanly"
         ;;
     --console|console)
@@ -121,20 +143,42 @@ case "${1:-}" in
             --cmdline "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 root=/dev/vda rw init=/sbin/uke-init uke_epoch=${NOW_EPOCH}" \
             "$@"
         ;;
-    exec)
+    attach)
+        start_daemon
+        exec "$VMM" attach "$SOCKFILE"
+        ;;
+    ssh)
         shift
         start_daemon
-        exec ssh $SSH_OPTS "root@${GUEST_IP}" "$@"
-        ;;
-    -h|--help|help)
-        sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
-        ;;
-    *)
-        start_daemon
+        wait_ssh || true
         if [ "$#" -gt 0 ]; then
             exec ssh $SSH_OPTS -t "root@${GUEST_IP}" "$@"
         else
             exec ssh $SSH_OPTS -t "root@${GUEST_IP}"
+        fi
+        ;;
+    exec)
+        shift
+        start_daemon
+        wait_ssh || true
+        exec ssh $SSH_OPTS "root@${GUEST_IP}" "$@"
+        ;;
+    -h|--help|help)
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        start_daemon
+        if wait_ssh; then
+            if [ "$#" -gt 0 ]; then
+                exec ssh $SSH_OPTS -t "root@${GUEST_IP}" "$@"
+            else
+                exec ssh $SSH_OPTS -t "root@${GUEST_IP}"
+            fi
+        elif [ -S "$SOCKFILE" ]; then
+            exec "$VMM" attach "$SOCKFILE"
+        else
+            echo "uke-linux: unable to connect to VM (neither utun nor console socket ready)" >&2
+            exit 1
         fi
         ;;
 esac

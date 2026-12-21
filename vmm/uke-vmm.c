@@ -18,6 +18,11 @@
 #include <signal.h>
 #include <errno.h>
 #include <pthread.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include "uke_hv.h"
 #include "virtio_blk.h"
 #include "virtio_net.h"
@@ -59,6 +64,9 @@ static void setup_raw_tty(void) {
     if (fl >= 0) fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK);
 }
 
+#define PL011_RX_BUF_SZ 4096u
+#define PL011_RX_MASK   (PL011_RX_BUF_SZ - 1u)
+
 // ---------- Minimal PL011 + NS16550A UART emulators ----------
 typedef struct {
     uint32_t cr;
@@ -75,15 +83,100 @@ typedef struct {
     uint8_t  u8_scr;
     uint8_t  u8_dll;
     uint8_t  u8_dlm;
-    uint8_t  rx_buf[256];
+    uint8_t  rx_buf[PL011_RX_BUF_SZ];
     unsigned rx_head;
     unsigned rx_tail;
     int      esc_pending; // Ctrl-A prefix
+    int      sock_listen_fd;
+    int      sock_client_fd;
+    char     sock_path[256];
     uint64_t tx_bytes;
     uint64_t rx_bytes;
 } pl011_t;
 
+static int pl011_open_sock(pl011_t *u, const char *path) {
+    if (!u || !path || !path[0]) return -1;
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(sa.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    strncpy(sa.sun_path, path, sizeof(sa.sun_path) - 1);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || listen(fd, 4) < 0) {
+        close(fd);
+        unlink(path);
+        return -1;
+    }
+    chmod(path, 0666);
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    u->sock_listen_fd = fd;
+    u->sock_client_fd = -1;
+    snprintf(u->sock_path, sizeof(u->sock_path), "%s", path);
+    return 0;
+}
+
+static void pl011_close_sock(pl011_t *u) {
+    if (!u) return;
+    if (u->sock_client_fd >= 0) {
+        close(u->sock_client_fd);
+        u->sock_client_fd = -1;
+    }
+    if (u->sock_listen_fd >= 0) {
+        close(u->sock_listen_fd);
+        u->sock_listen_fd = -1;
+    }
+    if (u->sock_path[0]) {
+        unlink(u->sock_path);
+        u->sock_path[0] = '\0';
+    }
+}
+
+static inline void pl011_emit_tx(pl011_t *u, uint8_t c) {
+    (void)write(STDOUT_FILENO, &c, 1);
+    if (u->sock_client_fd >= 0) {
+        ssize_t w = write(u->sock_client_fd, &c, 1);
+        if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            close(u->sock_client_fd);
+            u->sock_client_fd = -1;
+        }
+    }
+    u->tx_bytes++;
+}
+
 static void pl011_poll_stdin(pl011_t *u) {
+    if (u->sock_listen_fd >= 0) {
+        int cfd = accept(u->sock_listen_fd, NULL, NULL);
+        if (cfd >= 0) {
+            int fl = fcntl(cfd, F_GETFL, 0);
+            if (fl >= 0) fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+            if (u->sock_client_fd >= 0) close(u->sock_client_fd);
+            u->sock_client_fd = cfd;
+        }
+        if (u->sock_client_fd >= 0) {
+            uint8_t tmp[128];
+            ssize_t n = read(u->sock_client_fd, tmp, sizeof(tmp));
+            if (n > 0) {
+                for (ssize_t i = 0; i < n; ++i) {
+                    unsigned next = (u->rx_head + 1u) & PL011_RX_MASK;
+                    if (next != u->rx_tail) {
+                        u->rx_buf[u->rx_head] = tmp[i];
+                        u->rx_head = next;
+                    }
+                }
+            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                close(u->sock_client_fd);
+                u->sock_client_fd = -1;
+            }
+        }
+        return;
+    }
+
     uint8_t tmp[32];
     ssize_t n = read(STDIN_FILENO, tmp, sizeof(tmp));
     if (n <= 0) return;
@@ -97,14 +190,14 @@ static void pl011_poll_stdin(pl011_t *u) {
             }
             // Ctrl-A a -> send literal Ctrl-A
             if (c != 'a' && c != 0x01) {
-                unsigned next = (u->rx_head + 1u) & 255u;
+                unsigned next = (u->rx_head + 1u) & PL011_RX_MASK;
                 if (next != u->rx_tail) { u->rx_buf[u->rx_head] = 0x01; u->rx_head = next; }
             }
         } else if (c == 0x01 && g_termios_saved) {
             u->esc_pending = 1;
             continue;
         }
-        unsigned next = (u->rx_head + 1u) & 255u;
+        unsigned next = (u->rx_head + 1u) & PL011_RX_MASK;
         if (next != u->rx_tail) {
             u->rx_buf[u->rx_head] = c;
             u->rx_head = next;
@@ -119,7 +212,7 @@ static uint64_t pl011_read(pl011_t *u, uint64_t off) {
     case 0x000: // UARTDR
         if (u->rx_head != u->rx_tail) {
             uint8_t c = u->rx_buf[u->rx_tail];
-            u->rx_tail = (u->rx_tail + 1u) & 255u;
+            u->rx_tail = (u->rx_tail + 1u) & PL011_RX_MASK;
             u->rx_bytes++;
             return c;
         }
@@ -150,8 +243,7 @@ static void pl011_write(pl011_t *u, uint64_t off, uint64_t val) {
     switch (off) {
     case 0x000: { // UARTDR
         uint8_t c = (uint8_t)(val & 0xffu);
-        (void)write(STDOUT_FILENO, &c, 1);
-        u->tx_bytes++;
+        pl011_emit_tx(u, c);
         break;
     }
     case 0x024: u->ibrd  = (uint32_t)val; break;
@@ -171,7 +263,7 @@ static uint64_t uart8250_read(pl011_t *u, uint64_t off) {
         if (u->u8_lcr & 0x80u) return u->u8_dll;
         if (u->rx_head != u->rx_tail) {
             uint8_t c = u->rx_buf[u->rx_tail];
-            u->rx_tail = (u->rx_tail + 1u) & 255u;
+            u->rx_tail = (u->rx_tail + 1u) & PL011_RX_MASK;
             u->rx_bytes++;
             return c;
         }
@@ -203,8 +295,7 @@ static void uart8250_write(pl011_t *u, uint64_t off, uint64_t val) {
         if (u->u8_lcr & 0x80u) {
             u->u8_dll = v;
         } else {
-            (void)write(STDOUT_FILENO, &v, 1);
-            u->tx_bytes++;
+            pl011_emit_tx(u, v);
         }
         break;
     case 1:
@@ -795,17 +886,31 @@ static void *vcpu_worker_main(void *arg) {
 
 static int run_vcpu_loop(uke_hv_vm_t *vm, uint64_t max_iters, int interactive, int verbose_mmio,
                          uint32_t ncpus, const char *disk_path, int enable_net,
-                         const char *share_dir, const char *share_tag, int has_doorbell) {
+                         const char *share_dir, const char *share_tag,
+                         const char *console_sock, int has_doorbell) {
     vmm_rt_t rt;
     memset(&rt, 0, sizeof(rt));
     rt.vm = vm;
     rt.uart.cr = 0x301u;
+    rt.uart.sock_listen_fd = -1;
+    rt.uart.sock_client_fd = -1;
     rt.ncpus = (ncpus >= 1u && ncpus <= UKE_GUNYAH_MAX_VCPUS) ? ncpus : 1u;
     rt.interactive = interactive;
     rt.verbose_mmio = verbose_mmio;
     rt.has_doorbell = has_doorbell;
     rt.max_iters = max_iters;
     pthread_mutex_init(&rt.mmio_lock, NULL);
+
+    if (console_sock && console_sock[0]) {
+        signal(SIGPIPE, SIG_IGN);
+        if (pl011_open_sock(&rt.uart, console_sock) == 0) {
+            printf("    console-sock attached: %s (offline WSL-style direct attach)\n", console_sock);
+            fflush(stdout);
+        } else {
+            fprintf(stderr, "uke-vmm: warning: failed to bind console-sock %s (errno=%d)\n",
+                    console_sock, errno);
+        }
+    }
 
     void    *dma_va   = vm->ram_va ? vm->ram_va : vm->shm_va;
     uint64_t dma_ipa  = vm->ram_va ? vm->ipa_base : vm->shm_ipa;
@@ -856,10 +961,12 @@ static int run_vcpu_loop(uke_hv_vm_t *vm, uint64_t max_iters, int interactive, i
         }
     }
 
-    if (interactive) {
+    if (interactive && !(console_sock && console_sock[0])) {
         signal(SIGINT, on_signal);
         signal(SIGTERM, on_signal);
         setup_raw_tty();
+    } else if (console_sock && console_sock[0]) {
+        signal(SIGTERM, on_signal);
     }
 
     vcpu_worker_t workers[UKE_GUNYAH_MAX_VCPUS];
@@ -883,7 +990,8 @@ static int run_vcpu_loop(uke_hv_vm_t *vm, uint64_t max_iters, int interactive, i
         pthread_join(net_tid, NULL);
     }
 
-    if (interactive) restore_tty();
+    if (interactive && !(console_sock && console_sock[0])) restore_tty();
+    pl011_close_sock(&rt.uart);
     uint64_t total_iters = 0, total_r = 0, total_w = 0;
     for (uint32_t i = 0; i < rt.ncpus; ++i) {
         total_iters += workers[i].iters;
@@ -934,6 +1042,7 @@ static int run_payload(const void *payload, size_t payload_len,
                        uint64_t mem_mb, uint64_t shm_bytes_req, uint32_t ncpus,
                        const char *disk_path, int enable_net,
                        const char *share_dir, const char *share_tag,
+                       const char *console_sock,
                        uint64_t max_iters,
                        int is_linux, int verbose_mmio) {
     uke_hv_vm_t vm;
@@ -941,10 +1050,24 @@ static int run_payload(const void *payload, size_t payload_len,
     int has_disk = (disk_path && disk_path[0]) ? 1 : 0;
     int has_9p   = (share_dir && share_dir[0]) ? 1 : 0;
     uint64_t ram_bytes = mem_mb * 1024ULL * 1024ULL;
-    uint64_t shm_bytes = (shm_bytes_req > 0) ? shm_bytes_req
-                                             : ((has_disk || enable_net || has_9p) ? (256ULL * 1024ULL) : UKE_GUNYAH_DEFAULT_SHM_SIZE);
-    kern_return_t kr = uke_hv_vm_create(&vm, ram_bytes, shm_bytes,
-                                        UKE_GUNYAH_DEFAULT_IPA_BASE);
+    kern_return_t kr = kIOReturnNoMemory;
+    if (shm_bytes_req > 0) {
+        kr = uke_hv_vm_create(&vm, ram_bytes, shm_bytes_req, UKE_GUNYAH_DEFAULT_IPA_BASE);
+    } else if (has_disk || enable_net || has_9p) {
+        // Default 4 MiB SHM (2048 SWIOTLB slots) for high-throughput VirtIO; graceful fallback if fragmented
+        static const uint64_t kShmLadder[4] = {
+            4ULL * 1024ULL * 1024ULL,
+            2ULL * 1024ULL * 1024ULL,
+            1ULL * 1024ULL * 1024ULL,
+            256ULL * 1024ULL
+        };
+        for (unsigned si = 0; si < 4u; ++si) {
+            kr = uke_hv_vm_create(&vm, ram_bytes, kShmLadder[si], UKE_GUNYAH_DEFAULT_IPA_BASE);
+            if (kr == KERN_SUCCESS) break;
+        }
+    } else {
+        kr = uke_hv_vm_create(&vm, ram_bytes, UKE_GUNYAH_DEFAULT_SHM_SIZE, UKE_GUNYAH_DEFAULT_IPA_BASE);
+    }
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "uke-vmm: CREATE_VM failed: 0x%x\n", kr);
         return 1;
@@ -1054,7 +1177,7 @@ static int run_payload(const void *payload, size_t payload_len,
 
     run_vcpu_loop(&vm, max_iters, is_linux, verbose_mmio,
                   (ncpus < actual_vcpus) ? ncpus : actual_vcpus,
-                  disk_path, enable_net, share_dir, share_tag, has_doorbell);
+                  disk_path, enable_net, share_dir, share_tag, console_sock, has_doorbell);
 
     if (!is_linux && vm.shm_va) {
         __sync_synchronize();
@@ -1081,6 +1204,89 @@ cleanup:
     return (kr == KERN_SUCCESS) ? 0 : 1;
 }
 
+static int connect_console_sock(const char *path) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof(sa.sun_path)) {
+        close(fd);
+        return -1;
+    }
+    strncpy(sa.sun_path, path, sizeof(sa.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int cmd_send(const char *sock_path, const char *text) {
+    int fd = connect_console_sock(sock_path);
+    if (fd < 0) {
+        fprintf(stderr, "uke-vmm: cannot connect to %s (errno=%d)\n", sock_path, errno);
+        return 1;
+    }
+    size_t len = strlen(text);
+    if (len > 0) (void)write(fd, text, len);
+    (void)write(fd, "\n", 1);
+    usleep(50000);
+    close(fd);
+    return 0;
+}
+
+static int cmd_attach(const char *sock_path) {
+    signal(SIGPIPE, SIG_IGN);
+    int fd = connect_console_sock(sock_path);
+    if (fd < 0) {
+        fprintf(stderr, "uke-vmm: cannot attach to %s (errno=%d)\n", sock_path, errno);
+        return 1;
+    }
+    setup_raw_tty();
+    // Wake shell prompt immediately on attach
+    (void)write(fd, "\r", 1);
+
+    struct pollfd pfds[2];
+    pfds[0].fd = STDIN_FILENO;
+    pfds[0].events = POLLIN;
+    pfds[1].fd = fd;
+    pfds[1].events = POLLIN;
+
+    uint8_t buf[1024];
+    int detached = 0;
+    while (!g_stop_requested && !detached) {
+        int pr = poll(pfds, 2, 100);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            ssize_t n = read(fd, buf, sizeof(buf));
+            if (n <= 0) break;
+            (void)write(STDOUT_FILENO, buf, (size_t)n);
+        }
+        if (pfds[0].revents & POLLIN) {
+            ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+            if (n <= 0) break;
+            for (ssize_t i = 0; i < n; ++i) {
+                if (buf[i] == 0x1d) { // Ctrl-] -> detach to macOS (VM keeps running)
+                    detached = 1;
+                    break;
+                }
+                (void)write(fd, &buf[i], 1);
+            }
+        }
+    }
+    restore_tty();
+    close(fd);
+    if (detached) {
+        fprintf(stderr, "\r\n[uke-linux detached — VM still running in background; run 'uke-linux' to re-attach or 'uke-linux stop' to power off]\n");
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "info") == 0) {
         return cmd_info();
@@ -1088,8 +1294,14 @@ int main(int argc, char **argv) {
     if (strcmp(argv[1], "pool") == 0) {
         return cmd_pool((argc >= 3) ? argv[2] : "status");
     }
+    if (strcmp(argv[1], "attach") == 0 && argc >= 3) {
+        return cmd_attach(argv[2]);
+    }
+    if (strcmp(argv[1], "send") == 0 && argc >= 4) {
+        return cmd_send(argv[2], argv[3]);
+    }
     if (strcmp(argv[1], "selftest") == 0) {
-        return run_payload(kSelftestStub, sizeof(kSelftestStub), NULL, 0, NULL, 0, NULL, 2, 0, 1, NULL, 0, NULL, NULL, 32, 0, 0);
+        return run_payload(kSelftestStub, sizeof(kSelftestStub), NULL, 0, NULL, 0, NULL, 2, 0, 1, NULL, 0, NULL, NULL, NULL, 32, 0, 0);
     }
     if ((strcmp(argv[1], "run") == 0 || strcmp(argv[1], "linux") == 0) && argc >= 3) {
         int is_linux = (strcmp(argv[1], "linux") == 0);
@@ -1099,6 +1311,7 @@ int main(int argc, char **argv) {
         const char *disk_path = NULL;
         const char *share_dir = NULL;
         const char *share_tag = "hostshare";
+        const char *console_sock = NULL;
         char share_dir_buf[PATH_MAX];
         char share_tag_buf[64];
         const char *cmdline = "earlycon=uart8250,mmio32,0x09000000 console=ttyS0,115200n8 rdinit=/init";
@@ -1144,6 +1357,8 @@ int main(int argc, char **argv) {
                 cmdline = argv[++i];
             } else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
                 max_iters = strtoull(argv[++i], NULL, 0);
+            } else if (strcmp(argv[i], "--console-sock") == 0 && i + 1 < argc) {
+                console_sock = argv[++i];
             } else if (strcmp(argv[i], "--verbose-mmio") == 0) {
                 verbose_mmio = 1;
             }
@@ -1158,7 +1373,7 @@ int main(int argc, char **argv) {
 
         int rc = run_payload(img, img_len, dtb, dtb_len, rd, rd_len, cmdline,
                              mem_mb, shm_bytes_req, ncpus, disk_path, enable_net,
-                             share_dir, share_tag, max_iters, is_linux, verbose_mmio);
+                             share_dir, share_tag, console_sock, max_iters, is_linux, verbose_mmio);
         free(img); free(dtb); free(rd);
         return rc;
     }
@@ -1166,9 +1381,11 @@ int main(int argc, char **argv) {
             "Usage:\n"
             "  %s info\n"
             "  %s pool [status|0|2..512]\n"
+            "  %s attach <console.sock>\n"
+            "  %s send <console.sock> <cmd>\n"
             "  %s selftest\n"
             "  %s run <payload.bin> [--mem-mb N] [--dtb file.dtb] [--iters N]\n"
-            "  %s linux <Image> [--initrd initramfs.cpio.gz] [--mem-mb 64..512] [--cpus 1..4] [--disk rootfs.img] [--net] [--share dir[:tag]] [--shm-kb N | --shm-mb N] [--cmdline \"...\"]\n",
-            argv[0], argv[0], argv[0], argv[0], argv[0]);
+            "  %s linux <Image> [--initrd initramfs.cpio.gz] [--mem-mb 64..2048] [--cpus 1..4] [--disk rootfs.img] [--net] [--share dir[:tag]] [--console-sock path] [--shm-kb N | --shm-mb N] [--cmdline \"...\"]\n",
+            argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 1;
 }

@@ -214,6 +214,57 @@ typedef NS_ENUM(NSInteger, VZDiskImageSynchronizationMode) {
 @end
 
 // ---------------------------------------------------------------------------
+// Socket devices (VirtIO-VSOCK)
+// ---------------------------------------------------------------------------
+@class VZVirtioSocketDevice;
+@class VZVirtioSocketConnection;
+@class VZVirtioSocketListener;
+
+@interface VZSocketDeviceConfiguration : NSObject <NSCopying>
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+@interface VZVirtioSocketDeviceConfiguration : VZSocketDeviceConfiguration
+- (instancetype)init NS_DESIGNATED_INITIALIZER;
+@end
+
+@interface VZSocketDevice : NSObject
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+@interface VZVirtioSocketConnection : NSObject
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)init NS_UNAVAILABLE;
+@property (readonly) uint32_t destinationPort;
+@property (readonly) uint32_t sourcePort;
+@property (readonly) int fileDescriptor;
+- (void)close;
+@end
+
+@protocol VZVirtioSocketListenerDelegate <NSObject>
+@optional
+- (BOOL)listener:(VZVirtioSocketListener *)listener
+    shouldAcceptNewConnection:(VZVirtioSocketConnection *)connection
+             fromSocketDevice:(VZVirtioSocketDevice *)socketDevice;
+@end
+
+@interface VZVirtioSocketListener : NSObject
+@property (nullable, weak) id<VZVirtioSocketListenerDelegate> delegate;
+@end
+
+@interface VZVirtioSocketDevice : VZSocketDevice
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)init NS_UNAVAILABLE;
+- (void)setSocketListener:(VZVirtioSocketListener *)listener forPort:(uint32_t)port;
+- (void)removeSocketListenerForPort:(uint32_t)port;
+- (void)connectToPort:(uint32_t)port
+    completionHandler:(void (^)(VZVirtioSocketConnection *_Nullable connection,
+                                NSError *_Nullable error))completionHandler;
+@end
+
+// ---------------------------------------------------------------------------
 // Virtual machine configuration
 // ---------------------------------------------------------------------------
 @interface VZVirtualMachineConfiguration : NSObject <NSCopying>
@@ -223,6 +274,7 @@ typedef NS_ENUM(NSInteger, VZDiskImageSynchronizationMode) {
 @property (readwrite, copy) NSArray<VZDirectorySharingDeviceConfiguration *> *directorySharingDevices;
 @property (readwrite, copy) NSArray<VZNetworkDeviceConfiguration *> *networkDevices;
 @property (readwrite, copy) NSArray<VZSerialPortConfiguration *> *serialPorts;
+@property (readwrite, copy) NSArray<VZSocketDeviceConfiguration *> *socketDevices;
 @property (readwrite, copy) NSArray<VZStorageDeviceConfiguration *> *storageDevices;
 @end
 
@@ -261,6 +313,7 @@ typedef NS_ENUM(NSInteger, VZDiskImageSynchronizationMode) {
 @property (readonly) BOOL canPause;
 @property (readonly) BOOL canResume;
 @property (readonly) BOOL canRequestStop;
+@property (readonly, copy) NSArray<VZSocketDevice *> *socketDevices;
 
 - (void)startWithCompletionHandler:(void (^)(NSError *_Nullable errorOrNil))completionHandler;
 - (void)stopWithCompletionHandler:(void (^)(NSError *_Nullable errorOrNil))completionHandler;

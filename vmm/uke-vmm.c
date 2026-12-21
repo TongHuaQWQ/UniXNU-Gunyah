@@ -835,7 +835,7 @@ static int run_payload(const void *payload, size_t payload_len,
             dtb_len = uke_build_linux_fdt(auto_fdt, 0x10000u, vm.ipa_base, vm.ram_size,
                                           vm.shm_ipa, vm.shm_size,
                                           initrd_start, initrd_end, PL011_BASE, bootargs,
-                                          ncpus, has_disk, enable_net, has_9p);
+                                          ncpus, has_disk, enable_net, has_9p, 0);
             dtb = auto_fdt;
         }
         kr = uke_hv_vm_load(&vm, dtb_off, dtb, dtb_len);

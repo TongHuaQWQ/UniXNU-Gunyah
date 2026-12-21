@@ -13,6 +13,7 @@
 #include "virtio_blk.h"
 #include "virtio_net.h"
 #include "virtio_9p.h"
+#include "virtio_vsock.h"
 
 static inline void uke_fdt_wr_be32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)((v >> 24) & 0xffu);
@@ -112,11 +113,11 @@ static inline size_t uke_build_linux_fdt(uint8_t *out, size_t max_len,
                                          uint64_t initrd_start, uint64_t initrd_end,
                                          uint64_t uart_base, const char *bootargs,
                                          uint32_t ncpus, int has_disk,
-                                         int has_net, int has_9p) {
+                                         int has_net, int has_9p, int has_vsock) {
     if (max_len < 4096) return 0;
     if (ncpus < 1u) ncpus = 1u;
     if (ncpus > UKE_GUNYAH_MAX_VCPUS) ncpus = UKE_GUNYAH_MAX_VCPUS;
-    int has_virtio = (has_disk || has_net || has_9p) ? 1 : 0;
+    int has_virtio = (has_disk || has_net || has_9p || has_vsock) ? 1 : 0;
     memset(out, 0, max_len);
     uke_fdt_builder_t b = {out, 56u, max_len, {0}, 0};
 
@@ -220,6 +221,20 @@ static inline size_t uke_build_linux_fdt(uint8_t *out, size_t max_len,
                 uke_fdt_wr_be32(pirq + 4, UKE_VIRTIO_BLK_SPI); // Shared VirtIO SPI 16 (IRQF_SHARED)
                 uke_fdt_wr_be32(pirq + 8, 1u);
                 uke_fdt_prop(&b, "interrupts", pirq, sizeof(pirq));
+                uke_fdt_prop_u32(&b, "memory-region", 2u);
+                uke_fdt_prop(&b, "dma-coherent", NULL, 0);
+            uke_fdt_end(&b);
+        }
+
+        if (has_vsock) {
+            uke_fdt_begin(&b, "virtio_mmio@a000600");
+                uke_fdt_prop_str(&b, "compatible", "virtio,mmio");
+                uke_fdt_prop_reg2x2(&b, "reg", UKE_VIRTIO_VSOCK_BASE, UKE_VIRTIO_VSOCK_SIZE);
+                uint8_t sirq[12];
+                uke_fdt_wr_be32(sirq + 0, 0u);
+                uke_fdt_wr_be32(sirq + 4, UKE_VIRTIO_BLK_SPI); // Shared VirtIO SPI 16 (IRQF_SHARED)
+                uke_fdt_wr_be32(sirq + 8, 1u);
+                uke_fdt_prop(&b, "interrupts", sirq, sizeof(sirq));
                 uke_fdt_prop_u32(&b, "memory-region", 2u);
                 uke_fdt_prop(&b, "dma-coherent", NULL, 0);
             uke_fdt_end(&b);

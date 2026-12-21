@@ -18,6 +18,7 @@
 #include "../vmm/virtio_blk.h"
 #include "../vmm/virtio_net.h"
 #include "../vmm/virtio_9p.h"
+#include "../vmm/virtio_vsock.h"
 #include "../vmm/uke_fdt.h"
 
 #define GVZ_UART_BASE       0x09000000ULL
@@ -133,26 +134,29 @@ static void gvz_uart8250_write(gvz_uart_t *u, uint64_t off, uint64_t val) {
 // In-process VMM runtime context (pure C, shared across vCPU worker threads)
 // ---------------------------------------------------------------------------
 typedef struct {
-    uke_hv_vm_t          vm;
-    int                  vm_created;
-    gvz_uart_t           uart;
-    uke_virtio_blk_dev_t blk;
-    uke_virtio_net_dev_t net;
-    uke_virtio_9p_dev_t *p9;
-    pthread_mutex_t      mmio_lock;
-    uint32_t             ncpus;
-    int                  has_doorbell;
-    volatile int         stop_all;
-    volatile int         host_stopped;
-    pthread_t            vcpu_tids[UKE_GUNYAH_MAX_VCPUS];
-    pthread_t            net_tid;
-    int                  net_thread_started;
-    uint32_t             started_vcpus;
-    kern_return_t        exit_kr;
-    int64_t              exit_hyp_err;
-    uint64_t             exit_state;
-    uint64_t             bell_irqs;
-    uint64_t             bell_errs;
+    uke_hv_vm_t            vm;
+    int                    vm_created;
+    gvz_uart_t             uart;
+    uke_virtio_blk_dev_t   blk;
+    uke_virtio_net_dev_t   net;
+    uke_virtio_9p_dev_t   *p9;
+    uke_virtio_vsock_dev_t vsock;
+    pthread_mutex_t        mmio_lock;
+    uint32_t               ncpus;
+    int                    has_doorbell;
+    volatile int           stop_all;
+    volatile int           host_stopped;
+    pthread_t              vcpu_tids[UKE_GUNYAH_MAX_VCPUS];
+    pthread_t              net_tid;
+    int                    net_thread_started;
+    pthread_t              vsock_tid;
+    int                    vsock_thread_started;
+    uint32_t               started_vcpus;
+    kern_return_t          exit_kr;
+    int64_t                exit_hyp_err;
+    uint64_t               exit_state;
+    uint64_t               bell_irqs;
+    uint64_t               bell_errs;
 } gvz_runtime_t;
 
 typedef struct {
@@ -183,6 +187,21 @@ static void *gvz_net_rx_main(void *arg) {
             (void)uke_vnet_poll_rx(&rt->net);
             pthread_mutex_unlock(&rt->mmio_lock);
         }
+    }
+    return NULL;
+}
+
+static void *gvz_vsock_rx_main(void *arg) {
+    gvz_runtime_t *rt = (gvz_runtime_t *)arg;
+    while (!rt->stop_all) {
+        if (!rt->vsock.active) {
+            usleep(10000);
+            continue;
+        }
+        pthread_mutex_lock(&rt->mmio_lock);
+        int n = uke_vsock_poll_rx(&rt->vsock);
+        pthread_mutex_unlock(&rt->mmio_lock);
+        if (n == 0) usleep(2000);
     }
     return NULL;
 }
@@ -220,6 +239,9 @@ static void *gvz_vcpu_main(void *arg) {
             } else if (rt->p9 && rt->p9->active && addr >= UKE_VIRTIO_9P_BASE &&
                        addr < UKE_VIRTIO_9P_BASE + UKE_VIRTIO_9P_SIZE) {
                 uke_v9p_mmio_write(rt->p9, addr - UKE_VIRTIO_9P_BASE, sz, val);
+            } else if (rt->vsock.active && addr >= UKE_VIRTIO_VSOCK_BASE &&
+                       addr < UKE_VIRTIO_VSOCK_BASE + UKE_VIRTIO_VSOCK_SIZE) {
+                uke_vsock_mmio_write(&rt->vsock, addr - UKE_VIRTIO_VSOCK_BASE, sz, val);
             } else if (addr >= GVZ_UART_BASE && addr < GVZ_UART_BASE + 0x100ULL) {
                 gvz_uart8250_write(&rt->uart, (addr - GVZ_UART_BASE) >> 2, val);
             } else if (addr >= GVZ_UART8250_BASE && addr < GVZ_UART8250_BASE + GVZ_UART8250_SIZE) {
@@ -238,6 +260,9 @@ static void *gvz_vcpu_main(void *arg) {
             } else if (rt->p9 && rt->p9->active && addr >= UKE_VIRTIO_9P_BASE &&
                        addr < UKE_VIRTIO_9P_BASE + UKE_VIRTIO_9P_SIZE) {
                 rval = uke_v9p_mmio_read(rt->p9, addr - UKE_VIRTIO_9P_BASE, sz);
+            } else if (rt->vsock.active && addr >= UKE_VIRTIO_VSOCK_BASE &&
+                       addr < UKE_VIRTIO_VSOCK_BASE + UKE_VIRTIO_VSOCK_SIZE) {
+                rval = uke_vsock_mmio_read(&rt->vsock, addr - UKE_VIRTIO_VSOCK_BASE, sz);
             } else if (addr >= GVZ_UART_BASE && addr < GVZ_UART_BASE + 0x100ULL) {
                 rval = gvz_uart8250_read(&rt->uart, (addr - GVZ_UART_BASE) >> 2);
             } else if (addr >= GVZ_UART8250_BASE && addr < GVZ_UART8250_BASE + GVZ_UART8250_SIZE) {
@@ -284,8 +309,13 @@ static void gvz_teardown_runtime(gvz_runtime_t *rt) {
         pthread_join(rt->net_tid, NULL);
         rt->net_thread_started = 0;
     }
+    if (rt->vsock_thread_started) {
+        pthread_join(rt->vsock_tid, NULL);
+        rt->vsock_thread_started = 0;
+    }
     if (rt->blk.active) uke_vblk_close(&rt->blk);
     if (rt->net.active) uke_vnet_close(&rt->net);
+    if (rt->vsock.active) uke_vsock_close(&rt->vsock);
     if (rt->p9) {
         if (rt->p9->active) uke_v9p_close(rt->p9);
         free(rt->p9);
@@ -628,6 +658,211 @@ static void gvz_teardown_runtime(gvz_runtime_t *rt) {
 }
 @end
 
+// ---------------------------------------------------------------------------
+// Socket devices (VirtIO-VSOCK)
+// ---------------------------------------------------------------------------
+@interface VZSocketDeviceConfiguration ()
+- (instancetype)_initInternal NS_DESIGNATED_INITIALIZER;
+@end
+@implementation VZSocketDeviceConfiguration
+- (instancetype)_initInternal { return [super init]; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
+@end
+
+@implementation VZVirtioSocketDeviceConfiguration
+- (instancetype)init { return [super _initInternal]; }
+- (id)copyWithZone:(NSZone *)zone {
+    return [[[self class] allocWithZone:zone] init];
+}
+@end
+
+@interface VZSocketDevice ()
+- (instancetype)_initInternal NS_DESIGNATED_INITIALIZER;
+@end
+@implementation VZSocketDevice
+- (instancetype)_initInternal { return [super init]; }
+@end
+
+@interface VZVirtioSocketConnection ()
+- (instancetype)_initWithDestinationPort:(uint32_t)dstPort
+                              sourcePort:(uint32_t)srcPort
+                          fileDescriptor:(int)fd;
+@end
+
+@implementation VZVirtioSocketConnection {
+    uint32_t _dstPort;
+    uint32_t _srcPort;
+    int      _fd;
+}
+
+- (instancetype)_initWithDestinationPort:(uint32_t)dstPort
+                              sourcePort:(uint32_t)srcPort
+                          fileDescriptor:(int)fd {
+    self = [super init];
+    if (self) {
+        _dstPort = dstPort;
+        _srcPort = srcPort;
+        _fd = fd;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [self close];
+}
+
+- (uint32_t)destinationPort { return _dstPort; }
+- (uint32_t)sourcePort { return _srcPort; }
+- (int)fileDescriptor { return _fd; }
+
+- (void)close {
+    if (_fd >= 0) {
+        close(_fd);
+        _fd = -1;
+    }
+}
+@end
+
+@implementation VZVirtioSocketListener
+@end
+
+@interface VZVirtioSocketDevice ()
+- (instancetype)_initWithQueue:(dispatch_queue_t)queue;
+- (void)_attachRuntime:(gvz_runtime_t *)rt;
+- (int)_handleGuestConnectToPort:(uint32_t)dstPort fromPort:(uint32_t)srcPort appFd:(int)appFd;
+- (void)_handleHostConnectDone:(void *)connectCtx
+                       dstPort:(uint32_t)dstPort
+                       srcPort:(uint32_t)srcPort
+                         appFd:(int)appFd
+                           err:(int)err;
+@end
+
+@implementation VZVirtioSocketDevice {
+    dispatch_queue_t _queue;
+    NSMutableDictionary<NSNumber *, VZVirtioSocketListener *> *_listeners;
+    gvz_runtime_t *_rt;
+}
+
+- (instancetype)_initWithQueue:(dispatch_queue_t)queue {
+    self = [super _initInternal];
+    if (self) {
+        _queue = queue ?: dispatch_get_main_queue();
+        _listeners = [NSMutableDictionary dictionary];
+        _rt = NULL;
+    }
+    return self;
+}
+
+- (void)_attachRuntime:(gvz_runtime_t *)rt {
+    @synchronized (self) {
+        _rt = rt;
+    }
+}
+
+- (void)setSocketListener:(VZVirtioSocketListener *)listener forPort:(uint32_t)port {
+    @synchronized (_listeners) {
+        if (listener) _listeners[@(port)] = listener;
+        else [_listeners removeObjectForKey:@(port)];
+    }
+}
+
+- (void)removeSocketListenerForPort:(uint32_t)port {
+    @synchronized (_listeners) {
+        [_listeners removeObjectForKey:@(port)];
+    }
+}
+
+- (int)_handleGuestConnectToPort:(uint32_t)dstPort fromPort:(uint32_t)srcPort appFd:(int)appFd {
+    VZVirtioSocketListener *listener = nil;
+    @synchronized (_listeners) {
+        listener = _listeners[@(dstPort)];
+    }
+    if (!listener) return -1;
+
+    VZVirtioSocketConnection *conn =
+        [[VZVirtioSocketConnection alloc] _initWithDestinationPort:dstPort
+                                                        sourcePort:srcPort
+                                                    fileDescriptor:appFd];
+    dispatch_async(_queue, ^{
+        id<VZVirtioSocketListenerDelegate> del = listener.delegate;
+        BOOL accepted = NO;
+        if ([del respondsToSelector:@selector(listener:shouldAcceptNewConnection:fromSocketDevice:)]) {
+            accepted = [del listener:listener shouldAcceptNewConnection:conn fromSocketDevice:self];
+        }
+        if (!accepted) {
+            [conn close];
+        }
+    });
+    return 0;
+}
+
+- (void)_handleHostConnectDone:(void *)connectCtx
+                       dstPort:(uint32_t)dstPort
+                       srcPort:(uint32_t)srcPort
+                         appFd:(int)appFd
+                           err:(int)err {
+    void (^cb)(VZVirtioSocketConnection *, NSError *) =
+        (__bridge_transfer void (^)(VZVirtioSocketConnection *, NSError *))connectCtx;
+    if (!cb) {
+        if (appFd >= 0) close(appFd);
+        return;
+    }
+    if (err == 0 && appFd >= 0) {
+        VZVirtioSocketConnection *conn =
+            [[VZVirtioSocketConnection alloc] _initWithDestinationPort:dstPort
+                                                            sourcePort:srcPort
+                                                        fileDescriptor:appFd];
+        dispatch_async(_queue, ^{ cb(conn, nil); });
+    } else {
+        if (appFd >= 0) close(appFd);
+        NSError *e = gvz_error(VZErrorInternal,
+                               [NSString stringWithFormat:@"vsock connect to port %u failed (errno=%d)",
+                                dstPort, err]);
+        dispatch_async(_queue, ^{ cb(nil, e); });
+    }
+}
+
+- (void)connectToPort:(uint32_t)port
+    completionHandler:(void (^)(VZVirtioSocketConnection *_Nullable connection,
+                                NSError *_Nullable error))completionHandler {
+    gvz_runtime_t *rt = NULL;
+    @synchronized (self) { rt = _rt; }
+    if (!rt || !rt->vsock.active) {
+        NSError *e = gvz_error(VZErrorInvalidVirtualMachineState, @"VirtIO socket device not running");
+        dispatch_async(_queue, ^{ if (completionHandler) completionHandler(nil, e); });
+        return;
+    }
+    void *ctx = completionHandler ? (__bridge_retained void *)[completionHandler copy] : NULL;
+    uint32_t sport = 0;
+    pthread_mutex_lock(&rt->mmio_lock);
+    int rc = uke_vsock_connect(&rt->vsock, port, ctx, &sport);
+    pthread_mutex_unlock(&rt->mmio_lock);
+    if (rc != 0) {
+        if (ctx) {
+            id dropped = (__bridge_transfer id)ctx;
+            (void)dropped;
+        }
+        NSError *e = gvz_error(VZErrorInternal, @"vsock connect failed (queue not ready or full)");
+        dispatch_async(_queue, ^{ if (completionHandler) completionHandler(nil, e); });
+    }
+}
+@end
+
+static int gvz_vsock_accept_trampoline(void *ctx, uint32_t dst_port, uint32_t src_port, int app_fd) {
+    VZVirtioSocketDevice *dev = (__bridge VZVirtioSocketDevice *)ctx;
+    return dev ? [dev _handleGuestConnectToPort:dst_port fromPort:src_port appFd:app_fd] : -1;
+}
+
+static void gvz_vsock_connect_trampoline(void *ctx, void *connect_ctx, uint32_t dst_port,
+                                         uint32_t src_port, int app_fd, int err) {
+    VZVirtioSocketDevice *dev = (__bridge VZVirtioSocketDevice *)ctx;
+    if (dev) {
+        [dev _handleHostConnectDone:connect_ctx dstPort:dst_port srcPort:src_port appFd:app_fd err:err];
+    } else if (app_fd >= 0) {
+        close(app_fd);
+    }
+}
+
 #pragma clang diagnostic pop
 
 // ---------------------------------------------------------------------------
@@ -656,6 +891,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
         _directorySharingDevices = @[];
         _networkDevices = @[];
         _serialPorts = @[];
+        _socketDevices = @[];
         _storageDevices = @[];
     }
     return self;
@@ -669,6 +905,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
     c.directorySharingDevices = [[NSArray alloc] initWithArray:self.directorySharingDevices copyItems:YES];
     c.networkDevices = [[NSArray alloc] initWithArray:self.networkDevices copyItems:YES];
     c.serialPorts = [[NSArray alloc] initWithArray:self.serialPorts copyItems:YES];
+    c.socketDevices = [[NSArray alloc] initWithArray:self.socketDevices copyItems:YES];
     c.storageDevices = [[NSArray alloc] initWithArray:self.storageDevices copyItems:YES];
     return c;
 }
@@ -724,10 +961,10 @@ static uint64_t gvz_query_max_ram_bytes(void) {
         return NO;
     }
     if (self.storageDevices.count > 1 || self.networkDevices.count > 1 ||
-        self.directorySharingDevices.count > 1) {
+        self.directorySharingDevices.count > 1 || self.socketDevices.count > 1) {
         if (error) {
             *error = gvz_error(VZErrorNotSupported,
-                               @"GunyahVZ v1 supports up to 1 virtio-blk, 1 virtio-net, and 1 virtio-9p share");
+                               @"GunyahVZ v1 supports up to 1 virtio-blk, 1 virtio-net, 1 virtio-9p, and 1 virtio-vsock");
         }
         return NO;
     }
@@ -743,6 +980,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
     VZVirtualMachineState          _state;
     gvz_runtime_t                 *_rt;
     dispatch_queue_t               _monitorQueue;
+    NSArray<VZSocketDevice *>     *_socketDevices;
 }
 
 + (BOOL)isSupported {
@@ -766,9 +1004,18 @@ static uint64_t gvz_query_max_ram_bytes(void) {
         _monitorQueue = dispatch_queue_create("org.unixnu.gunyah.vz.monitor", DISPATCH_QUEUE_SERIAL);
         _state = VZVirtualMachineStateStopped;
         _rt = NULL;
+        NSMutableArray<VZSocketDevice *> *sdevs = [NSMutableArray array];
+        for (VZSocketDeviceConfiguration *sc in _config.socketDevices) {
+            if ([sc isKindOfClass:[VZVirtioSocketDeviceConfiguration class]]) {
+                [sdevs addObject:[[VZVirtioSocketDevice alloc] _initWithQueue:_queue]];
+            }
+        }
+        _socketDevices = [sdevs copy];
     }
     return self;
 }
+
+- (NSArray<VZSocketDevice *> *)socketDevices { return _socketDevices; }
 
 - (void)dealloc {
     if (_rt) {
@@ -900,8 +1147,9 @@ static uint64_t gvz_query_max_ram_bytes(void) {
 
         int hasDisk = (diskPath.length > 0) ? 1 : 0;
         int has9p = (sharePath.length > 0) ? 1 : 0;
+        int hasVsock = (cfg.socketDevices.count > 0) ? 1 : 0;
         kern_return_t kr = kIOReturnNoMemory;
-        if (hasDisk || enableNet || has9p) {
+        if (hasDisk || enableNet || has9p || hasVsock) {
             static const uint64_t kShmLadder[4] = {
                 4ULL * 1024ULL * 1024ULL,
                 2ULL * 1024ULL * 1024ULL,
@@ -972,7 +1220,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
                                              rt->vm.shm_ipa, rt->vm.shm_size,
                                              initrd_start, initrd_end, GVZ_UART_BASE,
                                              cmdline.UTF8String, rt->ncpus,
-                                             hasDisk, enableNet, has9p);
+                                             hasDisk, enableNet, has9p, hasVsock);
         kr = uke_hv_vm_load(&rt->vm, dtb_off, fdt, fdt_len);
         if (kr != KERN_SUCCESS) {
             gvz_teardown_runtime(rt);
@@ -1027,6 +1275,24 @@ static uint64_t gvz_query_max_ram_bytes(void) {
                 rt->p9 = NULL;
             }
         }
+        VZVirtioSocketDevice *vsockDev = nil;
+        if (hasVsock) {
+            VZVirtualMachine *sTmp = weakSelf;
+            if (sTmp && sTmp.socketDevices.count > 0 &&
+                [sTmp.socketDevices[0] isKindOfClass:[VZVirtioSocketDevice class]]) {
+                vsockDev = (VZVirtioSocketDevice *)sTmp.socketDevices[0];
+            }
+            if (uke_vsock_init(&rt->vsock, dma_va, dma_ipa, dma_size, gvz_raise_irq, rt) == 0) {
+                rt->vsock.on_accept = gvz_vsock_accept_trampoline;
+                rt->vsock.accept_ctx = (__bridge void *)vsockDev;
+                rt->vsock.on_connect = gvz_vsock_connect_trampoline;
+                rt->vsock.connect_cb_ctx = (__bridge void *)vsockDev;
+                [vsockDev _attachRuntime:rt];
+                if (pthread_create(&rt->vsock_tid, NULL, gvz_vsock_rx_main, rt) == 0) {
+                    rt->vsock_thread_started = 1;
+                }
+            }
+        }
 
         for (uint32_t i = 0; i < rt->ncpus; ++i) {
             gvz_vcpu_arg_t *wa = (gvz_vcpu_arg_t *)calloc(1, sizeof(*wa));
@@ -1065,6 +1331,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
 
         sRef = weakSelf;
         if (sRef && [sRef _runtime] == rt) [sRef _setRuntime:NULL];
+        if (vsockDev) [vsockDev _attachRuntime:NULL];
         gvz_teardown_runtime(rt);
 
         dispatch_async(cbQueue, ^{

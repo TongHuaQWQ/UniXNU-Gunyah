@@ -1,6 +1,6 @@
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 12:22:55.289447344 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 12:22:55.327895730 +0800
+--- a/osfmk/vm/vm_resident.c	2026-12-21 12:46:24.258809265 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 12:46:24.278281919 +0800
 @@ -955,6 +955,13 @@
  
  #endif /* CONFIG_SPTM */
@@ -73,21 +73,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* capture this for later use */
  	booter_size = ml_get_booter_memory_size();
  
-@@ -5047,6 +5091,13 @@
- {
- 	vm_page_t mem = VM_PAGE_NULL;
- 
-+	if (__improbable(uke_gunyah_cma_min_pnum != 0 && (*options & VM_PAGE_GRAB_NO_CMA))) {
-+		vm_page_t peek = ((*options & VM_PAGE_GRAB_ZERO_FILL) && *zf_page) ? *zf_page : *cpu_list;
-+		if (peek != VM_PAGE_NULL && VM_PAGE_GET_PHYS_PAGE(peek) >= uke_gunyah_cma_min_pnum) {
-+			return VM_PAGE_NULL;
-+		}
-+	}
-+
- 	if ((*options & VM_PAGE_GRAB_ZERO_FILL) && (mem = *zf_page)) {
- 		*zf_page = VM_PAGE_NULL;
- 		*options &= ~VM_PAGE_GRAB_ZERO_FILL;
-@@ -8763,6 +8814,9 @@
+@@ -8763,6 +8807,9 @@
  			if (flags & KMA_NOPAGEWAIT) {
  				options |= VM_PAGE_GRAB_NOPAGEWAIT;
  			}
@@ -97,7 +83,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			if (flags & KMA_LOMEM) {
  				mem = vm_page_grablo(options);
  			} else {
-@@ -12173,3 +12227,72 @@
+@@ -12173,3 +12220,72 @@
   */
  uint64_t ecc_panic_physical_address = 0;
  

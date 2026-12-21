@@ -10,7 +10,11 @@
 set -e
 
 if [ "$(id -u)" -ne 0 ]; then
-    exec sudo "$0" "$@"
+    exec sudo /usr/bin/env \
+        "UKE_LINUX_MEM_MB=${UKE_LINUX_MEM_MB:-}" \
+        "UKE_LINUX_CPUS=${UKE_LINUX_CPUS:-}" \
+        "UKE_LINUX_SHARE=${UKE_LINUX_SHARE:-}" \
+        "$0" "$@"
 fi
 
 VMM="/usr/local/bin/uke-vmm"

@@ -1,6 +1,6 @@
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 13:07:32.299682831 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 13:07:32.303823964 +0800
+--- a/osfmk/vm/vm_resident.c	2026-12-21 13:13:28.588684539 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 13:13:28.592788935 +0800
 @@ -955,6 +955,21 @@
  
  #endif /* CONFIG_SPTM */
@@ -17,7 +17,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +static ppnum_t              uke_gunyah_cma_max_pnum = 0;
 +static unsigned int         uke_gunyah_cma_start_idx = 0;
 +static unsigned int         uke_gunyah_cma_mb = 0;
-+static vm_page_queue_head_t uke_cma_free_q;
++static vm_page_queue_head_t uke_cma_free_q VM_PAGE_PACKED_ALIGNED;
 +static unsigned int         uke_cma_free_count = 0;
 +
  __attribute__((always_inline))

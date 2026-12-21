@@ -1099,29 +1099,32 @@ IOReturn uke_gunyah_vm_create(uint64_t ramSize, uint64_t shmSize, uint64_t ipaBa
     };
 
     // Fast path 0: XNU pseudo-CMA (opt-in via uke-gunyah-cma.patch + gunyah-cma-mb=2048).
-    // Allocates 64 MiB -> 4 MiB contiguous chunks via cpm_allocate() + vm_page_relocate()
+    // Allocates 64 MiB -> 2 MiB contiguous chunks monotonically via cpm_allocate() + vm_page_relocate()
     // and returns 100% of pages to macOS immediately on VM destroy.
     uint64_t allocated = 0;
     const uint64_t cmaCap = (uke_gunyah_cma_info && uke_gunyah_cma_alloc_contig && uke_gunyah_cma_free_contig)
         ? uke_gunyah_cma_info() : 0ULL;
     if (cmaCap >= ramSize) {
-        static constexpr uint64_t kCmaSizes[5] = {
+        static constexpr uint64_t kCmaSizes[6] = {
             64ULL * 1024 * 1024, 32ULL * 1024 * 1024,
             16ULL * 1024 * 1024,  8ULL * 1024 * 1024,
-             4ULL * 1024 * 1024
+             4ULL * 1024 * 1024,  2ULL * 1024 * 1024
         };
+        unsigned start_ci = 0;
         while (allocated < ramSize && vm->chunkCount < kMaxGuestChunks) {
             const uint64_t rem = ramSize - allocated;
             uint64_t cpa = 0, cva = 0;
             void *ch = nullptr;
             uint64_t got = 0;
-            for (unsigned ci = 0; ci < 5u; ++ci) {
+            for (unsigned ci = start_ci; ci < 6u; ++ci) {
                 const uint64_t sz = kCmaSizes[ci];
                 if (sz > rem) continue;
                 if (uke_gunyah_cma_alloc_contig(sz, &cpa, &cva, &ch) == KERN_SUCCESS && ch && cpa && cva) {
                     got = sz;
                     break;
                 }
+                // Monotonic downgrade: don't retry exhausted larger chunk sizes on every iteration.
+                start_ci = ci + 1u;
             }
             if (got == 0) break;
             memset(reinterpret_cast<void *>(cva), 0, static_cast<size_t>(got));

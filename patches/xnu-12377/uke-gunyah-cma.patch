@@ -1,6 +1,29 @@
+diff -ruN a/osfmk/kern/host.c b/osfmk/kern/host.c
+--- a/osfmk/kern/host.c	2026-12-21 19:17:13.851161901 +0800
++++ b/osfmk/kern/host.c	2026-12-21 19:17:13.854188354 +0800
+@@ -464,7 +464,8 @@
+ 
+ 		stat32 = (vm_statistics_t)info;
+ 
+-		stat32->free_count = VM_STATISTICS_TRUNCATE_TO_32_BIT(vm_page_free_count + speculative_count);
++		extern unsigned int uke_cma_free_count;
++		stat32->free_count = VM_STATISTICS_TRUNCATE_TO_32_BIT(vm_page_free_count + uke_cma_free_count + speculative_count);
+ 		stat32->active_count = VM_STATISTICS_TRUNCATE_TO_32_BIT(vm_page_active_count);
+ 
+ 		if (vm_page_local_q) {
+@@ -852,7 +853,8 @@
+ 
+ 	vm_statistics64_t stat = (vm_statistics64_t)info;
+ 
+-	stat->free_count = vm_page_free_count + speculative_count;
++	extern unsigned int uke_cma_free_count;
++	stat->free_count = vm_page_free_count + uke_cma_free_count + speculative_count;
+ 	stat->active_count = vm_page_active_count;
+ 
+ 	local_q_internal_count = 0;
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 13:38:15.137182436 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 13:38:15.141575618 +0800
+--- a/osfmk/vm/vm_resident.c	2026-12-21 19:17:13.850704362 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 19:17:13.854063055 +0800
 @@ -955,6 +955,23 @@
  
  #endif /* CONFIG_SPTM */
@@ -12,13 +35,13 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 + * cushion), while normal user/cache allocations spill seamlessly into uke_cma_free_q.
 + */
 +#define VM_PAGE_GRAB_NO_CMA ((vm_grab_options_t)0x00080000)
-+#define UKE_CMA_LOW_CUSHION_PAGES (16384u) /* 256 MiB at 16 KiB pages */
++#define UKE_CMA_LOW_CUSHION_PAGES (8192u) /* 128 MiB at 16 KiB pages */
 +static ppnum_t              uke_gunyah_cma_min_pnum = 0;
 +static ppnum_t              uke_gunyah_cma_max_pnum = 0;
 +static unsigned int         uke_gunyah_cma_start_idx = 0;
 +static unsigned int         uke_gunyah_cma_mb = 0;
 +static vm_page_queue_head_t uke_cma_free_q VM_PAGE_PACKED_ALIGNED;
-+static unsigned int         uke_cma_free_count = 0;
++unsigned int                uke_cma_free_count = 0;
 +static unsigned int         uke_cma_user_alloc_count = 0;
 +static unsigned int         uke_cma_fallback_count = 0;
 +
@@ -139,19 +162,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* capture this for later use */
  	booter_size = ml_get_booter_memory_size();
  
-@@ -5266,7 +5362,10 @@
- 	}
- #endif
- 
--	if (vm_page_free_count < vm_page_free_min && !vm_pageout_running) {
-+	if ((vm_page_free_count < vm_page_free_min ||
-+	    (uke_gunyah_cma_min_pnum != 0 &&
-+	    vm_page_queue_free.vmpfq_count < (UKE_CMA_LOW_CUSHION_PAGES / 2))) &&
-+	    !vm_pageout_running) {
- 		thread_wakeup(&vm_page_free_wanted);
- 	}
- 
-@@ -7641,6 +7740,9 @@
+@@ -7641,6 +7737,9 @@
  			copy_page_options |= cppvCopyTags;
  		}
  #endif /* HAS_MTE */
@@ -161,7 +172,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  		/* page is not reusable, we need to allocate a new page
  		 * and move its contents there.
  		 */
-@@ -7817,6 +7919,9 @@
+@@ -7817,6 +7916,9 @@
  				grab_options |= VM_PAGE_GRAB_MTE;
  			}
  #endif /* HAS_MTE */
@@ -171,7 +182,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			m2 = vm_page_grab_options(grab_options);
  
  			if (m2 == VM_PAGE_NULL) {
-@@ -8041,7 +8146,10 @@
+@@ -8041,7 +8143,10 @@
  
  			VM_PAGE_CHECK(m);
  			if (m->vmp_q_state == VM_PAGE_ON_FREE_Q) {
@@ -183,7 +194,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			} else {
  				/*
  				 * This page is not free.
-@@ -8763,6 +8871,9 @@
+@@ -8763,6 +8868,9 @@
  			if (flags & KMA_NOPAGEWAIT) {
  				options |= VM_PAGE_GRAB_NOPAGEWAIT;
  			}
@@ -193,7 +204,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			if (flags & KMA_LOMEM) {
  				mem = vm_page_grablo(options);
  			} else {
-@@ -12173,3 +12284,107 @@
+@@ -12173,3 +12281,103 @@
   */
  uint64_t ecc_panic_physical_address = 0;
  
@@ -221,7 +232,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +	const ppnum_t align_mask = (size_bytes >= (2ULL << 20))
 +	    ? (ppnum_t)(((2ULL << 20) >> PAGE_SHIFT) - 1) : 0;
 +
-+	for (int attempt = 0; attempt < 4; attempt++) {
++	for (int attempt = 0; attempt < 2; attempt++) {
 +		if (uke_gunyah_cma_start_idx > 0) {
 +			vm_page_find_contiguous_last_idx = uke_gunyah_cma_start_idx;
 +		}
@@ -234,14 +245,10 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
 +			*handle_out = (void *)pages;
 +			return KERN_SUCCESS;
 +		}
-+		vm_free_page_lock();
-+		if (!vm_pageout_running) {
-+			vm_free_page_unlock();
-+			thread_wakeup((event_t)&vm_page_free_wanted);
-+		} else {
-+			vm_free_page_unlock();
++		if (attempt == 0 && align_mask == 0) {
++			break;
 +		}
-+		assert_wait_timeout((event_t)&uke_gunyah_cma_mb, THREAD_UNINT, 50, 1000 * NSEC_PER_USEC);
++		assert_wait_timeout((event_t)&uke_gunyah_cma_mb, THREAD_UNINT, 15, 1000 * NSEC_PER_USEC);
 +		thread_block(THREAD_CONTINUE_NULL);
 +	}
 +	/* X-ray diagnostic on failure: inspect CMA window composition */

@@ -27,7 +27,8 @@ extern "C" kern_return_t uke_gunyah_cma_alloc_contig(uint64_t size_bytes,
                                                      void **handle_out) __attribute__((weak_import));
 extern "C" void uke_gunyah_cma_free_contig(void *handle) __attribute__((weak_import));
 
-static constexpr unsigned kMaxGuestChunks = 2048u;
+static constexpr unsigned kMaxGuestChunks = 512u;
+static constexpr unsigned kMaxPoolChunks  = 64u;
 
 struct UkeGunyahChunk {
     IOBufferMemoryDescriptor *buf;
@@ -171,7 +172,7 @@ struct GunyahEnv {
     IOBufferMemoryDescriptor *scmBuf;
     uint64_t scmPhys;
     uint8_t *scmVa;
-    UkeGunyahChunk pool[kMaxGuestChunks];
+    UkeGunyahChunk pool[kMaxPoolChunks];
     unsigned poolCount;
     uint64_t poolBytes;
     bool poolInUse;
@@ -1600,7 +1601,7 @@ IOReturn uke_gunyah_pool_control(uint64_t targetMb, uint64_t out3[3]) {
              1ULL * 1024 * 1024, 512ULL * 1024,       256ULL * 1024,
             128ULL * 1024
         };
-        while (gEnv.poolBytes < targetBytes && gEnv.poolCount < kMaxGuestChunks) {
+        while (gEnv.poolBytes < targetBytes && gEnv.poolCount < kMaxPoolChunks) {
             const uint64_t rem = targetBytes - gEnv.poolBytes;
             IOBufferMemoryDescriptor *pbuf = nullptr;
             uint64_t got = 0;
@@ -1790,7 +1791,7 @@ void probeThread(void *arg, wait_result_t) {
             64ULL * 1024 * 1024, 32ULL * 1024 * 1024, 16ULL * 1024 * 1024,
              8ULL * 1024 * 1024,  4ULL * 1024 * 1024,  2ULL * 1024 * 1024
         };
-        while (gEnv.poolBytes < targetBytes && gEnv.poolCount < kMaxGuestChunks) {
+        while (gEnv.poolBytes < targetBytes && gEnv.poolCount < kMaxPoolChunks) {
             const uint64_t rem = targetBytes - gEnv.poolBytes;
             IOBufferMemoryDescriptor *pbuf = nullptr;
             uint64_t got = 0;

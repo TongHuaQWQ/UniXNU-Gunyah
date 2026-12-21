@@ -1,22 +1,12 @@
-diff -ruN a/osfmk/vm/vm_page.h b/osfmk/vm/vm_page.h
---- a/osfmk/vm/vm_page.h	2026-12-21 12:18:55.274654480 +0800
-+++ b/osfmk/vm/vm_page.h	2026-12-21 12:18:55.299608703 +0800
-@@ -1679,6 +1679,7 @@
- 	VM_PAGE_GRAB_MTE                = 0x00020000,
- 	VM_PAGE_GRAB_ALLOW_TAG_STORAGE  = 0x00040000,
- #endif /* HAS_MTE */
-+	VM_PAGE_GRAB_NO_CMA             = 0x00080000,
- });
- 
- /*
 diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
---- a/osfmk/vm/vm_resident.c	2026-12-21 12:18:55.277043398 +0800
-+++ b/osfmk/vm/vm_resident.c	2026-12-21 12:19:50.631087764 +0800
-@@ -955,6 +955,12 @@
+--- a/osfmk/vm/vm_resident.c	2026-12-21 12:22:55.289447344 +0800
++++ b/osfmk/vm/vm_resident.c	2026-12-21 12:22:55.327895730 +0800
+@@ -955,6 +955,13 @@
  
  #endif /* CONFIG_SPTM */
  
 +/* Opt-in high-RAM movable/pseudo-CMA window (boot-arg: gunyah-cma-mb=64..2048). */
++#define VM_PAGE_GRAB_NO_CMA ((vm_grab_options_t)0x00080000)
 +static ppnum_t          uke_gunyah_cma_min_pnum = 0;
 +static ppnum_t          uke_gunyah_cma_max_pnum = 0;
 +static unsigned int     uke_gunyah_cma_start_idx = 0;
@@ -25,7 +15,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  __attribute__((always_inline))
  void
  vm_page_free_queue_enter(vm_memory_class_t class, vm_page_t mem, ppnum_t pnum)
-@@ -1030,6 +1036,10 @@
+@@ -1030,6 +1037,10 @@
  	}
  #endif /* HAS_MTE */
  
@@ -36,7 +26,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	color = VM_PAGE_GET_COLOR_PNUM(pnum);
  	queue = vm_page_free_queue_for_class(class, color);
  #if CONFIG_SPTM
-@@ -1715,6 +1725,23 @@
+@@ -1715,6 +1726,23 @@
  		} else
  #endif /* !defined(__x86_64__) */
  		{
@@ -60,7 +50,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			/* Other targets default to rotating colors after each pop. */
  			vm_page_queue_remove_first(queue, mem, vmp_pageq);
  		}
-@@ -2379,6 +2406,22 @@
+@@ -2379,6 +2407,22 @@
  #endif
  	vm_page_wire_count_initial = vm_page_wire_count;
  
@@ -83,7 +73,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	/* capture this for later use */
  	booter_size = ml_get_booter_memory_size();
  
-@@ -5047,6 +5090,13 @@
+@@ -5047,6 +5091,13 @@
  {
  	vm_page_t mem = VM_PAGE_NULL;
  
@@ -97,7 +87,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  	if ((*options & VM_PAGE_GRAB_ZERO_FILL) && (mem = *zf_page)) {
  		*zf_page = VM_PAGE_NULL;
  		*options &= ~VM_PAGE_GRAB_ZERO_FILL;
-@@ -8763,6 +8813,9 @@
+@@ -8763,6 +8814,9 @@
  			if (flags & KMA_NOPAGEWAIT) {
  				options |= VM_PAGE_GRAB_NOPAGEWAIT;
  			}
@@ -107,7 +97,7 @@ diff -ruN a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
  			if (flags & KMA_LOMEM) {
  				mem = vm_page_grablo(options);
  			} else {
-@@ -12173,3 +12226,72 @@
+@@ -12173,3 +12227,72 @@
   */
  uint64_t ecc_panic_physical_address = 0;
  

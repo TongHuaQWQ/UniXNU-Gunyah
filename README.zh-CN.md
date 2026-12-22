@@ -10,7 +10,7 @@
 2. **L3 · Hypervisor 与 Apple `Virtualization.framework` 兼容层（`hv-compat/`、`vz-compat/`）**：
    - `hv-compat/libGunyahHV.dylib`：提供 Darwin Hypervisor 风格 C API（`hv_vm_create` / `hv_vm_map` / `hv_vcpu_create` / `hv_vcpu_run` / `hv_vm_destroy`）及 Gunyah Proxy-VM 扩展接口（`gh_hv_get_caps` / `gh_hv_set_dtb` / `gh_hv_get_shm` / `gh_hv_ring_doorbell`）。
    - `vz-compat/libGunyahVZ.dylib`：进程内 Apple `Virtualization.framework` Objective-C 转换层（实现 `VZVirtualMachine`、`VZVirtualMachineConfiguration`、`VZLinuxBootLoader`、`VZVirtioBlockDeviceConfiguration`、`VZVirtioNetworkDeviceConfiguration`、`VZVirtioFileSystemDeviceConfiguration`、`VZVirtioConsoleDeviceSerialPortConfiguration`、`VZVirtioSocketDeviceConfiguration`、`VZVirtioSocketDevice`、`VZVirtioSocketConnection`、`VZVirtioSocketListener`、`VZVirtioGraphicsDeviceConfiguration`、`VZVirtioGraphicsScanoutConfiguration`、`VZVirtualMachineDelegate`），绕过 Apple 闭源 `VirtualMachine.xpc` 直接对接 Gunyah EL2。
-3. **L4 · 用户态 VMM、`vfkit` 启动器、原生图形窗口与 Docker 桥接（`vmm/`、`vz-compat/gunyah-{vfkit,gui}.m`）**：`uke-vmm` + 共享 FDT 构建器 `uke_fdt.h`，内置 VirtIO-MMIO v2 `virtio-blk`（`4–8 MiB` `restricted-dma-pool` + 64 KiB DMA 段 / `seg_max=16`，Doorbell SPI 16）、`virtio-net`（64 深度队列、`utun` + `pfctl` NAT + 离线静态主机路由）、`virtio-9p`（9P2000.L 宿主机目录直通 `--share <dir>[:tag]`）、`virtio-vsock`（Device ID 19，Guest CID 3 ↔ Host CID 2 流式套接字，`AF_UNIX` `socketpair` 桥接）、`virtio-gpu`（Device ID 16，2D DRM/fbdev 显卡 + `gunyah-gui` 原生 AppKit `NSWindow` 图形启动器）、`gunyah-vfkit`（链接 `libGunyahVZ.dylib` 的标准 `vfkit` CLI 启动器）、离线 WSL 风格启动器 `uke-linux` 以及 macOS 原生 Docker CLI 桥接 `uke-docker`（安装为 `/usr/local/bin/docker`，自动拉起 VM 与 `dockerd`、自动映射 `/Users/Shared` 挂载路径与 `127.0.0.1` 端口转发）。
+3. **L4 · 用户态 VMM、`vfkit` 启动器、原生图形窗口、3D Vulkan 直通与 Docker 桥接（`vmm/`、`vz-compat/gunyah-{vfkit,gui}.m`、`vk-passthrough/`）**：`uke-vmm` + 共享 FDT 构建器 `uke_fdt.h`，内置 VirtIO-MMIO v2 `virtio-blk`（`4–8 MiB` `restricted-dma-pool` + 64 KiB DMA 段 / `seg_max=16`，Doorbell SPI 16）、`virtio-net`（64 深度队列、`utun` + `pfctl` NAT + 离线静态主机路由）、`virtio-9p`（9P2000.L 宿主机目录直通 `--share <dir>[:tag]`）、`virtio-vsock`（Device ID 19，Guest CID 3 ↔ Host CID 2 流式套接字，`AF_UNIX` `socketpair` 桥接，64 KiB TX / 256 KiB 套接字缓冲）、`virtio-gpu`（Device ID 16，2D DRM/fbdev 显卡 + `gunyah-gui` 原生 AppKit `NSWindow` 图形启动器）、**`Gunyah-VK`（`vk-passthrough/gunyah-vkd.c` + `libvulkan_gunyah.c`）** 基于 VSOCK 将 Guest Vulkan 直通至宿主 **[TurnipDarwinWSI](https://github.com/TongHuaQWQ/TurnipDarwinWSI)**、`gunyah-vfkit`（链接 `libGunyahVZ.dylib` 的标准 `vfkit` CLI 启动器）、离线 WSL 风格启动器 `uke-linux` 以及 macOS 原生 Docker CLI 桥接 `uke-docker`（安装为 `/usr/local/bin/docker`，自动拉起 VM 与 `dockerd`、自动映射 `/Users/Shared` 挂载路径与 `127.0.0.1` 端口转发）。
 4. **L5 · 可复现 Guest 构建配方（`guest/`）**：ARM64 Linux 6.12 配置片段（内建 `CONFIG_DMA_RESTRICTED_POOL=y`、`9P_FS`、`NET_9P_VIRTIO`、`VSOCKETS`、`VIRTIO_VSOCKETS`、`DRM_VIRTIO_GPU`、`DRM_FBDEV_EMULATION`、`FRAMEBUFFER_CONSOLE`、`BPF_SYSCALL`、`CGROUP_BPF`、`SECCOMP_FILTER`、`NFT_COMPAT` 及容器所需的 overlayfs / veth / bridge / netfilter）与持久化 Alpine 根镜像构建脚本。
 
 ## 全栈架构
@@ -50,6 +50,25 @@
 * **TX 队列深度**：`virtio-net` 暴露 `UKE_VNET_Q_MAX = 64`（满足 `>= 2 + MAX_SKB_FRAGS = 19`），避免 Linux `NETDEV WATCHDOG` 发送超时。
 * **兼容层边界**：零售版 Gunyah 为 Proxy-VM 模型，初始 PC/DTB 由 RM 在 `VM_INIT` 阶段解析 FDT 设定；运行中任意寄存器修改（除 MMIO 读回写 `HV_REG_X0` 外）、动态 `hv_vm_unmap()`、`VZMacOSBootLoader` 及暂停/快照恢复返回 `HV_UNSUPPORTED` / `VZErrorNotSupported`。`libGunyahVZ.dylib` 支持通过 `GUNYAH_VZ_KERNEL` 环境变量透明替换 Gunyah 适配内核以启动标准发行版镜像。
 
+### 3D GPU 硬件加速（`Gunyah-VK`）与 [TurnipDarwinWSI](https://github.com/TongHuaQWQ/TurnipDarwinWSI) 的关系和依赖
+
+`UniXNU-Gunyah` 与 **[TongHuaQWQ/TurnipDarwinWSI](https://github.com/TongHuaQWQ/TurnipDarwinWSI)** 是配套协作仓库：前者负责 Gunyah EL2 虚拟化与 Vulkan-over-VSOCK 传输层，后者负责 macOS / UniXNU 宿主侧的高通 Adreno 原生 Vulkan 1.4 驱动栈，两者组合即可在不扩大 `MEM_SHARE` BAR、不重刷 XNU 内核的前提下，为 Linux Guest 提供真 Adreno 3D 硬件加速：
+
+```text
+Linux Guest 应用（vulkaninfo / vk_gpu_smoke / 后续 Zink OpenGL）
+  -> Khronos vulkan-loader -> libvulkan_gunyah.so（UniXNU-Gunyah Guest ICD）
+  -> AF_VSOCK (CID 2, 端口 5560) -> gunyah-vfkit / gunyah-gui (/tmp/gunyah-vk.sock)
+  -> gunyah-vkd（UniXNU-Gunyah macOS 宿主守护进程）
+  -> libvulkan_uke_wsi.dylib（TurnipDarwinWSI）-> libvulkan_freedreno_16k.dylib（Mesa Turnip）
+  -> 高通 Adreno 732 真机硬件（NativeAdrenoGpuPublished，Vulkan 1.4.354）
+```
+
+* **宿主依赖要求（仅启用 `gunyah-vkd` 3D 直通时需要）**：
+  1. 需在 macOS / UniXNU 宿主机先构建并安装 **[TurnipDarwinWSI](https://github.com/TongHuaQWQ/TurnipDarwinWSI)**（提供 `/usr/local/lib/libvulkan_uke_wsi.dylib`）。
+  2. 宿主机需就位 Mesa Turnip Adreno Vulkan ICD（`/usr/local/lib/libvulkan_freedreno_16k.dylib`，亦可通过环境变量 `GUNYAH_VK_LIB` 指定自定义 ICD 路径）。
+  3. 仅使用虚拟机核心功能、Docker、`gunyah-vfkit` 或 `VirtIO-GPU 2D`（`gunyah-gui`）时，**不依赖** `TurnipDarwinWSI`。
+* **后续 OpenGL 路线**：在 `TurnipDarwinWSI` 与 `Gunyah-VK` 之上叠加 OpenGL / Zink 后，Linux Guest 可直接复用同一套 VSOCK → Turnip 宿主硬件加速链路。
+
 ## 真机与 CI 实证
 
 * **按需 2 GiB 伪 CMA（`exp16k-r19b`，`pool=0`，8 GiB 小米平板 7）**：
@@ -57,10 +76,11 @@
   * **高压后按需秒起与 100% 归还**：4.2 GiB 压测释放后立刻实测，`1024 MiB` + 4 核 **3 秒**全流程通关（`30` 块），`1536 MiB` + 4 核 **3 秒**通关（`71` 块），`2048 MiB` 探测 **2 秒**动态拿满 **`1,834 MiB`**（窗口利用率 **89.5%**、`fb=0`、`comp=0`），关机后 100% 瞬间归还 macOS。
 * **满血 Docker 27.3.1 与 macOS 原生 `docker` CLI**：已在 `24 GiB` APFS 稀疏 ext4 大盘（物理实占仅 `982 MiB`、可用 `20.8 GiB`）上端到端跑通 `overlay2` + `cgroup2` + 原生 `iptables` bridge + 9P `/Users/Shared` 挂载；在 macOS 终端直接执行 `docker run -d -p 18088:8080 ...` 自动拉起 4 核 VM、`dockerd` 与 `127.0.0.1:18088` 端口转发（`LOCALHOST_18088_RESP: UKE_DOCKER_OK`）。
 * **4 MiB SHM 与高速 VirtIO**：`64 MiB` `dd conv=fsync` 实测 **`138.8 MB/s`**（`0.461 s`），`SWIOTLB_FULL_COUNT=0`、`TXQ_FAIL_COUNT=0`；离线本机 `utun` 静态路由（`10.0.2.15`）无需 Wi-Fi 即可 `549 ms` 响应。
-* **Apple `Virtualization.framework` 转换层、`virtio-vsock`、`gunyah-vfkit` 与 `virtio-gpu` 2D（`gunyah-gui`）**：
+* **Apple `Virtualization.framework` 转换层、`virtio-vsock`、`gunyah-vfkit`、`virtio-gpu` 2D（`gunyah-gui`）与 `Gunyah-VK` 3D（`TurnipDarwinWSI`）**：
   * `vz_selftest --mem-mb 1024 --cpus 4 --vsock-test`（`5 s`）与 `gunyah-vfkit --cpus 4 --memory 1024 --device virtio-vsock,port=5555,socketURL=...`（`4 s`）均在 SM7675 真机端到端一次全绿通关（`SMP: Total of 4 processors activated`、`4 MiB restricted DMA pool`、Guest `AF_VSOCK` ↔ Host `AF_UNIX` 双向桥接 `VFKIT_UNIX_BRIDGE_ACK:PING_FROM_GUEST`、`finalState=0`，内存 100% 归还）。
   * `gunyah-gui --width 800 --height 600 --mem-mb 1024 --cpus 4 --headless-smoke` 基于 **`8 MiB`** `restricted-dma-pool` 跑通 Linux 6.12 DRM + `virtio_gpudrmfb`（`/dev/dri/card0`、`/dev/fb0`、`44` 次刷屏，PPM 像素回读精确命中 `#2080E0` 65,248 像素 + `#40C060` 77,600 像素 + `fbcon` 文字 `#AAAAAA` 44,846 像素，零 SWIOTLB 告警，内存 100% 归还）。
-* **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动在 Linux 跑全套 ASan/UBSan 单测（`test_virtio_blk`、`test_virtio_net`、`test_virtio_9p`、`test_virtio_vsock`、`test_virtio_gpu`、`test_hv_compat`），并在 `macos-15` 原生编译产出 `libGunyahHV.dylib`、`libGunyahVZ.dylib`、`gunyah-vfkit`、`gunyah-gui`、`hv_selftest`、`vz_selftest --validate-only`、`uke-vmm` 构建产物。
+  * **`Gunyah-VK` 3D 硬件直通（`gunyah-vkd` + `libvulkan_gunyah.so` → `TurnipDarwinWSI`）**：在 SM7675 真机端到端 **4 秒**全绿通关（`1024 MiB` / 4 核，内存 100% 归还）：Alpine Linux 6.12 内官方 `vulkaninfo --summary` 成功识别 **`Turnip Adreno (TM) 735`（`vendorID=0x5143`、`deviceID=0x43030b00`、`apiVersion=1.4.354`、`heap0=5520 MiB`）**，标准 Vulkan 测试 `vk_gpu_smoke` 在真实 Adreno 732 上完成 `vkCmdClearColorImage` + `vkCmdCopyImageToBuffer` 并位精确回读像素 **`0xff2080e0 (EXACT_ADRENO732_GPU_MATCH!)`**。
+* **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动在 Linux 跑全套 ASan/UBSan 单测（`test_virtio_blk`、`test_virtio_net`、`test_virtio_9p`、`test_virtio_vsock`、`test_virtio_gpu`、`test_hv_compat`），并在 `macos-15` 原生编译产出 `libGunyahHV.dylib`、`libGunyahVZ.dylib`、`gunyah-vfkit`、`gunyah-gui`、`gunyah-vkd`、`hv_selftest`、`vz_selftest --validate-only`、`uke-vmm` 构建产物。
 
 ## 快速上手
 

@@ -33,6 +33,7 @@
 #define UKE_VSOCK_MAX_CONNS        32u
 #define UKE_VSOCK_BUF_ALLOC        65536u
 #define UKE_VSOCK_MAX_CHUNK        4096u
+#define UKE_VSOCK_MAX_TX_PAYLOAD   65536u
 
 #define VIRTIO_VSOCK_TYPE_STREAM   1u
 
@@ -384,6 +385,11 @@ static inline void uke_vsock_handle_tx_pkt(uke_virtio_vsock_dev_t *d,
             uke_vsock_send_ctrl(d, host_port, guest_port, VIRTIO_VSOCK_OP_RST, 0, 0);
             return;
         }
+        int sockbuf = 262144;
+        (void)setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &sockbuf, sizeof(sockbuf));
+        (void)setsockopt(fds[0], SOL_SOCKET, SO_RCVBUF, &sockbuf, sizeof(sockbuf));
+        (void)setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &sockbuf, sizeof(sockbuf));
+        (void)setsockopt(fds[1], SOL_SOCKET, SO_RCVBUF, &sockbuf, sizeof(sockbuf));
         int fl = fcntl(fds[0], F_GETFL, 0);
         if (fl >= 0) fcntl(fds[0], F_SETFL, fl | O_NONBLOCK);
 
@@ -434,12 +440,18 @@ static inline void uke_vsock_handle_tx_pkt(uke_virtio_vsock_dev_t *d,
         c->peer_fwd_cnt = h->fwd_cnt;
         if (plen > 0 && c->vmm_fd >= 0) {
             size_t off = 0;
+            int retries = 0;
             while (off < plen) {
                 ssize_t w = write(c->vmm_fd, payload + off, plen - off);
                 if (w > 0) {
                     off += (size_t)w;
-                } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                    break;
+                    retries = 0;
+                } else if (w < 0 && errno == EINTR) {
+                    continue;
+                } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && retries < 200) {
+                    struct pollfd wpfd = {c->vmm_fd, POLLOUT, 0};
+                    (void)poll(&wpfd, 1, 10);
+                    retries++;
                 } else {
                     c->host_eof = 1;
                     break;
@@ -526,7 +538,9 @@ static inline void uke_vsock_process_tx(uke_virtio_vsock_dev_t *d) {
     memcpy(&used_idx, used + 2, 2);
 
     int did_work = 0;
-    uint8_t pkt[sizeof(struct uke_vsock_hdr) + UKE_VSOCK_MAX_CHUNK];
+    const size_t pkt_cap = sizeof(struct uke_vsock_hdr) + UKE_VSOCK_MAX_TX_PAYLOAD;
+    uint8_t *pkt = (uint8_t *)malloc(pkt_cap);
+    if (!pkt) return;
     while (tq->last_avail_idx != avail_idx) {
         const uint16_t slot = tq->last_avail_idx % (uint16_t)tq->num;
         uint16_t head = 0;
@@ -540,9 +554,9 @@ static inline void uke_vsock_process_tx(uke_virtio_vsock_dev_t *d) {
             struct uke_virtq_desc desc = descs[idx];
             if (!(desc.flags & VIRTQ_DESC_F_WRITE) && desc.len > 0) {
                 const uint8_t *src = (const uint8_t *)uke_vsock_gpa_to_va(d, desc.addr, desc.len);
-                if (src && total < sizeof(pkt)) {
+                if (src && total < pkt_cap) {
                     size_t n = desc.len;
-                    if (total + n > sizeof(pkt)) n = sizeof(pkt) - total;
+                    if (total + n > pkt_cap) n = pkt_cap - total;
                     memcpy(pkt + total, src, n);
                     total += n;
                 }
@@ -566,6 +580,7 @@ static inline void uke_vsock_process_tx(uke_virtio_vsock_dev_t *d) {
         used_idx++;
         did_work = 1;
     }
+    free(pkt);
 
     if (did_work) {
         __sync_synchronize();
@@ -574,6 +589,42 @@ static inline void uke_vsock_process_tx(uke_virtio_vsock_dev_t *d) {
         d->interrupt_status |= 1u;
         if (d->raise_irq) d->raise_irq(d->irq_ctx);
     }
+}
+
+// Inspect next available Guest RX descriptor chain and return max payload bytes
+// it can hold (excluding struct uke_vsock_hdr), or 0 if RX ring is empty / too small.
+static inline size_t uke_vsock_rx_avail_payload_cap(const uke_virtio_vsock_dev_t *d) {
+    const uke_vsock_queue_t *rq = &d->q[UKE_VSOCK_Q_RX];
+    if (!d->active || !rq->ready || rq->num == 0 || rq->num > UKE_VSOCK_Q_MAX) return 0;
+
+    const uint64_t desc_bytes  = (uint64_t)rq->num * sizeof(struct uke_virtq_desc);
+    const uint64_t avail_bytes = 6ULL + (uint64_t)rq->num * 2ULL;
+    const struct uke_virtq_desc *descs =
+        (const struct uke_virtq_desc *)uke_vsock_gpa_to_va(d, rq->desc_ipa, desc_bytes);
+    const uint8_t *avail = (const uint8_t *)uke_vsock_gpa_to_va(d, rq->avail_ipa, avail_bytes);
+    if (!descs || !avail) return 0;
+
+    __sync_synchronize();
+    uint16_t avail_idx = 0;
+    memcpy(&avail_idx, avail + 2, 2);
+    if (rq->last_avail_idx == avail_idx) return 0;
+
+    const uint16_t slot = rq->last_avail_idx % (uint16_t)rq->num;
+    uint16_t head = 0;
+    memcpy(&head, avail + 4 + (size_t)slot * 2, 2);
+
+    size_t cap = 0;
+    uint16_t idx = head;
+    for (uint32_t hop = 0; hop < rq->num; ++hop) {
+        if (idx >= rq->num) break;
+        struct uke_virtq_desc desc = descs[idx];
+        if ((desc.flags & VIRTQ_DESC_F_WRITE) && desc.len > 0) {
+            cap += desc.len;
+        }
+        if (!(desc.flags & VIRTQ_DESC_F_NEXT)) break;
+        idx = desc.next;
+    }
+    return (cap > sizeof(struct uke_vsock_hdr)) ? (cap - sizeof(struct uke_vsock_hdr)) : 0;
 }
 
 // Poll all established host socketpair fds and push data into Guest RX queue
@@ -586,39 +637,52 @@ static inline int uke_vsock_poll_rx(uke_virtio_vsock_dev_t *d) {
         uke_vsock_conn_t *c = &d->conns[i];
         if (c->state != UKE_VSOCK_CONN_ESTABLISHED || c->vmm_fd < 0 || c->host_eof) continue;
 
-        uint32_t in_flight = c->tx_cnt - c->peer_fwd_cnt;
-        uint32_t credit = (c->peer_buf_alloc > in_flight) ? (c->peer_buf_alloc - in_flight) : 0u;
-        if (credit == 0) continue;
+        for (int burst = 0; burst < 16; ++burst) {
+            uint32_t in_flight = c->tx_cnt - c->peer_fwd_cnt;
+            uint32_t credit = (c->peer_buf_alloc > in_flight) ? (c->peer_buf_alloc - in_flight) : 0u;
+            if (credit == 0) break;
 
-        struct pollfd pfd = {c->vmm_fd, POLLIN, 0};
-        if (poll(&pfd, 1, 0) <= 0) continue;
-        if (!(pfd.revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            size_t rx_cap = uke_vsock_rx_avail_payload_cap(d);
+            if (rx_cap == 0) break; // Never read from vmm_fd if Guest RX ring has no room
 
-        size_t want = (credit < sizeof(buf)) ? credit : sizeof(buf);
-        ssize_t n = read(c->vmm_fd, buf, want);
-        if (n > 0) {
-            struct uke_vsock_hdr h;
-            memset(&h, 0, sizeof(h));
-            h.src_cid   = UKE_VSOCK_HOST_CID;
-            h.dst_cid   = d->guest_cid;
-            h.src_port  = c->host_port;
-            h.dst_port  = c->guest_port;
-            h.len       = (uint32_t)n;
-            h.type      = VIRTIO_VSOCK_TYPE_STREAM;
-            h.op        = VIRTIO_VSOCK_OP_RW;
-            h.buf_alloc = UKE_VSOCK_BUF_ALLOC;
-            h.fwd_cnt   = c->rx_fwd_cnt;
-            if (uke_vsock_inject_rx(d, &h, buf, (size_t)n) == 0) {
-                c->tx_cnt += (uint32_t)n;
-                delivered++;
-            }
-        } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-            c->host_eof = 1;
-            uke_vsock_send_ctrl(d, c->host_port, c->guest_port, VIRTIO_VSOCK_OP_SHUTDOWN,
-                                VIRTIO_VSOCK_SHUTDOWN_RCV | VIRTIO_VSOCK_SHUTDOWN_SEND,
-                                c->rx_fwd_cnt);
-            if (c->guest_eof) {
-                uke_vsock_free_conn(d, i);
+            struct pollfd pfd = {c->vmm_fd, POLLIN, 0};
+            if (poll(&pfd, 1, 0) <= 0) break;
+            if (!(pfd.revents & (POLLIN | POLLHUP | POLLERR))) break;
+
+            size_t want = sizeof(buf);
+            if (credit < want) want = credit;
+            if (rx_cap < want) want = rx_cap;
+
+            ssize_t n = read(c->vmm_fd, buf, want);
+            if (n > 0) {
+                struct uke_vsock_hdr h;
+                memset(&h, 0, sizeof(h));
+                h.src_cid   = UKE_VSOCK_HOST_CID;
+                h.dst_cid   = d->guest_cid;
+                h.src_port  = c->host_port;
+                h.dst_port  = c->guest_port;
+                h.len       = (uint32_t)n;
+                h.type      = VIRTIO_VSOCK_TYPE_STREAM;
+                h.op        = VIRTIO_VSOCK_OP_RW;
+                h.buf_alloc = UKE_VSOCK_BUF_ALLOC;
+                h.fwd_cnt   = c->rx_fwd_cnt;
+                if (uke_vsock_inject_rx(d, &h, buf, (size_t)n) == 0) {
+                    c->tx_cnt += (uint32_t)n;
+                    delivered++;
+                } else {
+                    break;
+                }
+            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                c->host_eof = 1;
+                uke_vsock_send_ctrl(d, c->host_port, c->guest_port, VIRTIO_VSOCK_OP_SHUTDOWN,
+                                    VIRTIO_VSOCK_SHUTDOWN_RCV | VIRTIO_VSOCK_SHUTDOWN_SEND,
+                                    c->rx_fwd_cnt);
+                if (c->guest_eof) {
+                    uke_vsock_free_conn(d, i);
+                }
+                break;
+            } else {
+                break;
             }
         }
     }

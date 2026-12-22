@@ -30,17 +30,18 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Build libGunyahHV.dylib, libGunyahVZ.dylib, gunyah-vfkit, gunyah-gui, selftests, uke-vmm
+      - name: Build libGunyahHV.dylib, libGunyahVZ.dylib, gunyah-vfkit, gunyah-gui, gunyah-vkd, selftests, uke-vmm
         run: |
           make macos
-          file build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/gunyah-vfkit build/gunyah-gui build/uke-vmm
-          otool -L build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/gunyah-vfkit build/gunyah-gui build/uke-vmm
+          file build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/gunyah-vfkit build/gunyah-gui build/gunyah-vkd build/uke-vmm
+          otool -L build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/gunyah-vfkit build/gunyah-gui build/gunyah-vkd build/uke-vmm
       - name: Run unit tests and VZ config validation on macOS
         run: |
           make test
           ./build/vz_selftest --validate-only
           ./build/gunyah-vfkit --version
           ./build/gunyah-gui --version
+          ./build/gunyah-vkd --version
       - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -52,6 +53,7 @@ jobs:
             build/vz_selftest
             build/gunyah-vfkit
             build/gunyah-gui
+            build/gunyah-vkd
             build/uke-vmm
             hv-compat/GunyahHV.h
             vz-compat/GunyahVZ.h

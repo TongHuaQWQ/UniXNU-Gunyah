@@ -22,22 +22,24 @@ jobs:
       - name: Shell script syntax check
         run: |
           sh -n vmm/uke-linux
+          sh -n vmm/uke-docker
           sh -n guest/build-alpine-rootfs.sh
 
   macos-build:
-    name: macOS ARM64 Native Build (libGunyahHV + libGunyahVZ + uke-vmm)
+    name: macOS ARM64 Native Build (libGunyahHV + libGunyahVZ + gunyah-vfkit + uke-vmm)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Build libGunyahHV.dylib, libGunyahVZ.dylib, selftests, uke-vmm
+      - name: Build libGunyahHV.dylib, libGunyahVZ.dylib, gunyah-vfkit, selftests, uke-vmm
         run: |
           make macos
-          file build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/uke-vmm
-          otool -L build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/uke-vmm
+          file build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/gunyah-vfkit build/uke-vmm
+          otool -L build/libGunyahHV.dylib build/hv_selftest build/libGunyahVZ.dylib build/vz_selftest build/gunyah-vfkit build/uke-vmm
       - name: Run unit tests and VZ config validation on macOS
         run: |
           make test
           ./build/vz_selftest --validate-only
+          ./build/gunyah-vfkit --version
       - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -47,7 +49,9 @@ jobs:
             build/hv_selftest
             build/libGunyahVZ.dylib
             build/vz_selftest
+            build/gunyah-vfkit
             build/uke-vmm
             hv-compat/GunyahHV.h
             vz-compat/GunyahVZ.h
             vmm/uke-linux
+            vmm/uke-docker

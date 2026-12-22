@@ -1,0 +1,143 @@
+#!/bin/sh
+# Native macOS Docker CLI bridge backed by UniXNU-Gunyah (Alpine Linux 6.12 + Docker 27.3.1).
+# Install to /usr/local/bin/docker (and /usr/local/bin/uke-docker).
+#
+# Features:
+#   - Auto-starts background uke-linux VM (default 1536 MiB / 4 vCPUs) if stopped
+#   - Auto-starts dockerd inside Guest (unix:///var/run/docker.sock + tcp://10.0.2.15:2375)
+#   - Translates host bind mounts under /Users/Shared -> /mnt/mac automatically
+#   - Auto-forwards published ports (-p HOST:CONTAINER) to 127.0.0.1:HOST on macOS
+set -e
+
+UKE_LINUX="/usr/local/bin/uke-linux"
+GUEST_IP="10.0.2.15"
+KEY="/Users/Shared/linux/vm_id_ed25519"
+SSH_OPTS="-q -4 -i $KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=3 -o BatchMode=yes -o GSSAPIAuthentication=no"
+FWD_DIR="/tmp/uke-portfwd"
+
+# Ensure VM is running (default 1536 MiB for Docker workloads when auto-starting)
+if ! "$UKE_LINUX" status 2>/dev/null | grep -q "running"; then
+    UKE_LINUX_MEM_MB="${UKE_LINUX_MEM_MB:-1536}" \
+    UKE_LINUX_CPUS="${UKE_LINUX_CPUS:-4}" \
+    "$UKE_LINUX" exec "true" >/dev/null
+fi
+
+# Ensure dockerd is up inside Guest (bound to local unix socket + private utun 10.0.2.15:2375)
+"$UKE_LINUX" exec '
+if [ ! -S /var/run/docker.sock ] || ! docker info >/dev/null 2>&1; then
+    mkdir -p /var/run
+    setsid /usr/bin/dockerd -H unix:///var/run/docker.sock -H tcp://10.0.2.15:2375 >/var/log/dockerd.log 2>&1 </dev/null &
+    i=0
+    while [ "$i" -lt 100 ]; do
+        [ -S /var/run/docker.sock ] && docker info >/dev/null 2>&1 && break
+        sleep 0.25
+        i=$((i + 1))
+    done
+fi
+' >/dev/null
+
+start_port_forward() {
+    local hport="$1"
+    local gport="$2"
+    mkdir -p "$FWD_DIR"
+    local pidf="$FWD_DIR/fwd_${hport}.pid"
+    if [ -f "$pidf" ] && kill -0 "$(cat "$pidf" 2>/dev/null)" 2>/dev/null; then
+        return 0
+    fi
+    nohup python3 - "$hport" "$GUEST_IP" "$gport" >/dev/null 2>&1 </dev/null << 'PY' &
+import socket, sys, threading
+
+lport = int(sys.argv[1])
+dst_host = sys.argv[2]
+dst_port = int(sys.argv[3])
+
+def pipe(a, b):
+    try:
+        while True:
+            data = a.recv(16384)
+            if not data:
+                break
+            b.sendall(data)
+    except Exception:
+        pass
+    finally:
+        try: a.close()
+        except Exception: pass
+        try: b.close()
+        except Exception: pass
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    srv.bind(("127.0.0.1", lport))
+    srv.listen(64)
+except Exception:
+    sys.exit(0)
+
+while True:
+    c, _ = srv.accept()
+    try:
+        r = socket.create_connection((dst_host, dst_port), timeout=3)
+    except Exception:
+        c.close()
+        continue
+    threading.Thread(target=pipe, args=(c, r), daemon=True).start()
+    threading.Thread(target=pipe, args=(r, c), daemon=True).start()
+PY
+    echo "$!" > "$pidf"
+}
+
+# Parse -p / --publish for automatic localhost forwarding, and rewrite /Users/Shared -> /mnt/mac in -v
+IS_RUN=0
+if [ "${1:-}" = "run" ]; then
+    IS_RUN=1
+fi
+
+REMOTE_CMD="docker"
+PREV_FLAG=""
+for arg in "$@"; do
+    out_arg="$arg"
+    if [ "$PREV_FLAG" = "-p" ] || [ "$PREV_FLAG" = "--publish" ]; then
+        if [ "$IS_RUN" -eq 1 ]; then
+            spec="${arg#127.0.0.1:}"
+            spec="${spec#0.0.0.0:}"
+            hport="${spec%%:*}"
+            case "$hport" in
+                ''|*[!0-9]*) ;;
+                *) start_port_forward "$hport" "$hport" ;;
+            esac
+        fi
+        PREV_FLAG=""
+    elif [ "$PREV_FLAG" = "-v" ] || [ "$PREV_FLAG" = "--volume" ]; then
+        case "$arg" in
+            /Users/Shared/*) out_arg="/mnt/mac/${arg#/Users/Shared/}" ;;
+            /Users/Shared:*) out_arg="/mnt/mac:${arg#/Users/Shared:}" ;;
+        esac
+        PREV_FLAG=""
+    else
+        case "$arg" in
+            -p|--publish|-v|--volume) PREV_FLAG="$arg" ;;
+            -p=*|--publish=*)
+                val="${arg#*=}"
+                spec="${val#127.0.0.1:}"
+                spec="${spec#0.0.0.0:}"
+                hport="${spec%%:*}"
+                case "$hport" in
+                    ''|*[!0-9]*) ;;
+                    *) [ "$IS_RUN" -eq 1 ] && start_port_forward "$hport" "$hport" ;;
+                esac
+                ;;
+            -v=/Users/Shared/*) out_arg="-v=/mnt/mac/${arg#-v=/Users/Shared/}" ;;
+            --volume=/Users/Shared/*) out_arg="--volume=/mnt/mac/${arg#--volume=/Users/Shared/}" ;;
+        esac
+    fi
+    # Single-quote escape for safe remote sh execution
+    esc=$(printf "%s" "$out_arg" | sed "s/'/'\\\\''/g")
+    REMOTE_CMD="$REMOTE_CMD '$esc'"
+done
+
+if [ -t 0 ] && [ -t 1 ]; then
+    exec ssh $SSH_OPTS -t "root@${GUEST_IP}" "$REMOTE_CMD"
+else
+    exec ssh $SSH_OPTS "root@${GUEST_IP}" "$REMOTE_CMD"
+fi

@@ -36,10 +36,15 @@ macos: $(BUILD)
 		vz-compat/gunyah-vfkit.m -L$(BUILD) -lGunyahVZ \
 		-Wl,-rpath,@executable_path -Wl,-rpath,/usr/local/lib \
 		-o $(BUILD)/gunyah-vfkit
+	$(CC) $(CFLAGS) -fobjc-arc -pthread -Ivz-compat \
+		-framework AppKit -framework QuartzCore -framework CoreGraphics -framework Foundation \
+		vz-compat/gunyah-gui.m -L$(BUILD) -lGunyahVZ \
+		-Wl,-rpath,@executable_path -Wl,-rpath,/usr/local/lib \
+		-o $(BUILD)/gunyah-gui
 	@if command -v codesign >/dev/null 2>&1; then \
-		codesign -s - -f $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm $(BUILD)/libGunyahVZ.dylib $(BUILD)/vz_selftest $(BUILD)/gunyah-vfkit 2>/dev/null || true; \
+		codesign -s - -f $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm $(BUILD)/libGunyahVZ.dylib $(BUILD)/vz_selftest $(BUILD)/gunyah-vfkit $(BUILD)/gunyah-gui 2>/dev/null || true; \
 	fi
-	@ls -lh $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm $(BUILD)/libGunyahVZ.dylib $(BUILD)/vz_selftest $(BUILD)/gunyah-vfkit
+	@ls -lh $(BUILD)/libGunyahHV.dylib $(BUILD)/hv_selftest $(BUILD)/uke-vmm $(BUILD)/libGunyahVZ.dylib $(BUILD)/vz_selftest $(BUILD)/gunyah-vfkit $(BUILD)/gunyah-gui
 
 install: macos
 	install -d /usr/local/bin /usr/local/lib /usr/local/include
@@ -49,6 +54,7 @@ install: macos
 	install -m 0644 vz-compat/GunyahVZ.h /usr/local/include/GunyahVZ.h
 	install -m 0755 $(BUILD)/uke-vmm /usr/local/bin/uke-vmm
 	install -m 0755 $(BUILD)/gunyah-vfkit /usr/local/bin/gunyah-vfkit
+	install -m 0755 $(BUILD)/gunyah-gui /usr/local/bin/gunyah-gui
 	install -m 0755 vmm/uke-linux /usr/local/bin/uke-linux
 	install -m 0755 vmm/uke-docker /usr/local/bin/uke-docker
 	@if [ ! -e /usr/local/bin/docker ] || [ -L /usr/local/bin/docker ]; then ln -sf /usr/local/bin/uke-docker /usr/local/bin/docker; fi
@@ -63,6 +69,8 @@ test: $(BUILD)
 	$(BUILD)/test_virtio_9p
 	$(CC) $(SANFLAGS) -Ivmm tests/test_virtio_vsock.c -o $(BUILD)/test_virtio_vsock
 	$(BUILD)/test_virtio_vsock
+	$(CC) $(SANFLAGS) -Ivmm tests/test_virtio_gpu.c -o $(BUILD)/test_virtio_gpu
+	$(BUILD)/test_virtio_gpu
 	$(CC) $(SANFLAGS) -DGUNYAH_HV_MOCK_BACKEND=1 -Ihv-compat \
 		hv-compat/GunyahHV.c tests/test_hv_compat.c -o $(BUILD)/test_hv_compat
 	$(BUILD)/test_hv_compat

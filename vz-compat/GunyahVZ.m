@@ -19,6 +19,7 @@
 #include "../vmm/virtio_net.h"
 #include "../vmm/virtio_9p.h"
 #include "../vmm/virtio_vsock.h"
+#include "../vmm/virtio_gpu.h"
 #include "../vmm/uke_fdt.h"
 
 #define GVZ_UART_BASE       0x09000000ULL
@@ -141,6 +142,7 @@ typedef struct {
     uke_virtio_net_dev_t   net;
     uke_virtio_9p_dev_t   *p9;
     uke_virtio_vsock_dev_t vsock;
+    uke_virtio_gpu_dev_t   gpu;
     pthread_mutex_t        mmio_lock;
     uint32_t               ncpus;
     int                    has_doorbell;
@@ -242,6 +244,9 @@ static void *gvz_vcpu_main(void *arg) {
             } else if (rt->vsock.active && addr >= UKE_VIRTIO_VSOCK_BASE &&
                        addr < UKE_VIRTIO_VSOCK_BASE + UKE_VIRTIO_VSOCK_SIZE) {
                 uke_vsock_mmio_write(&rt->vsock, addr - UKE_VIRTIO_VSOCK_BASE, sz, val);
+            } else if (rt->gpu.active && addr >= UKE_VIRTIO_GPU_BASE &&
+                       addr < UKE_VIRTIO_GPU_BASE + UKE_VIRTIO_GPU_SIZE) {
+                uke_vgpu_mmio_write(&rt->gpu, addr - UKE_VIRTIO_GPU_BASE, sz, val);
             } else if (addr >= GVZ_UART_BASE && addr < GVZ_UART_BASE + 0x100ULL) {
                 gvz_uart8250_write(&rt->uart, (addr - GVZ_UART_BASE) >> 2, val);
             } else if (addr >= GVZ_UART8250_BASE && addr < GVZ_UART8250_BASE + GVZ_UART8250_SIZE) {
@@ -263,6 +268,9 @@ static void *gvz_vcpu_main(void *arg) {
             } else if (rt->vsock.active && addr >= UKE_VIRTIO_VSOCK_BASE &&
                        addr < UKE_VIRTIO_VSOCK_BASE + UKE_VIRTIO_VSOCK_SIZE) {
                 rval = uke_vsock_mmio_read(&rt->vsock, addr - UKE_VIRTIO_VSOCK_BASE, sz);
+            } else if (rt->gpu.active && addr >= UKE_VIRTIO_GPU_BASE &&
+                       addr < UKE_VIRTIO_GPU_BASE + UKE_VIRTIO_GPU_SIZE) {
+                rval = uke_vgpu_mmio_read(&rt->gpu, addr - UKE_VIRTIO_GPU_BASE, sz);
             } else if (addr >= GVZ_UART_BASE && addr < GVZ_UART_BASE + 0x100ULL) {
                 rval = gvz_uart8250_read(&rt->uart, (addr - GVZ_UART_BASE) >> 2);
             } else if (addr >= GVZ_UART8250_BASE && addr < GVZ_UART8250_BASE + GVZ_UART8250_SIZE) {
@@ -316,6 +324,7 @@ static void gvz_teardown_runtime(gvz_runtime_t *rt) {
     if (rt->blk.active) uke_vblk_close(&rt->blk);
     if (rt->net.active) uke_vnet_close(&rt->net);
     if (rt->vsock.active) uke_vsock_close(&rt->vsock);
+    if (rt->gpu.active) uke_vgpu_close(&rt->gpu);
     if (rt->p9) {
         if (rt->p9->active) uke_v9p_close(rt->p9);
         free(rt->p9);
@@ -863,6 +872,68 @@ static void gvz_vsock_connect_trampoline(void *ctx, void *connect_ctx, uint32_t 
     }
 }
 
+// ---------------------------------------------------------------------------
+// Graphics devices (VirtIO-GPU 2D)
+// ---------------------------------------------------------------------------
+@interface VZGraphicsDisplayConfiguration ()
+- (instancetype)_initInternal NS_DESIGNATED_INITIALIZER;
+@end
+@implementation VZGraphicsDisplayConfiguration
+- (instancetype)_initInternal { return [super init]; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
+@end
+
+@implementation VZVirtioGraphicsScanoutConfiguration
+- (instancetype)initWithWidthInPixels:(NSInteger)widthInPixels
+                       heightInPixels:(NSInteger)heightInPixels {
+    self = [super _initInternal];
+    if (self) {
+        _widthInPixels = widthInPixels;
+        _heightInPixels = heightInPixels;
+    }
+    return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    return [[[self class] allocWithZone:zone] initWithWidthInPixels:self.widthInPixels
+                                                     heightInPixels:self.heightInPixels];
+}
+@end
+
+@interface VZGraphicsDeviceConfiguration ()
+- (instancetype)_initInternal NS_DESIGNATED_INITIALIZER;
+@end
+@implementation VZGraphicsDeviceConfiguration
+- (instancetype)_initInternal { return [super init]; }
+- (id)copyWithZone:(NSZone *)zone { (void)zone; return self; }
+@end
+
+@implementation VZVirtioGraphicsDeviceConfiguration
+- (instancetype)init {
+    self = [super _initInternal];
+    if (self) {
+        _scanouts = @[];
+    }
+    return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    VZVirtioGraphicsDeviceConfiguration *c = [[[self class] allocWithZone:zone] init];
+    c.scanouts = [[NSArray alloc] initWithArray:self.scanouts copyItems:YES];
+    return c;
+}
+@end
+
+static void gvz_gpu_flush_trampoline(void *ctx, const uint8_t *pixels,
+                                     uint32_t width, uint32_t height, uint32_t format,
+                                     uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    VZVirtualMachine *vm = (__bridge VZVirtualMachine *)ctx;
+    VZGunyahDisplayFlushHandler handler = vm ? vm.gunyahDisplayFlushHandler : nil;
+    if (handler) {
+        handler(pixels, width, height, format, x, y, w, h);
+    }
+}
+
 #pragma clang diagnostic pop
 
 // ---------------------------------------------------------------------------
@@ -889,6 +960,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
         _memorySize = 0;
         _CPUCount = 0;
         _directorySharingDevices = @[];
+        _graphicsDevices = @[];
         _networkDevices = @[];
         _serialPorts = @[];
         _socketDevices = @[];
@@ -903,6 +975,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
     c.memorySize = self.memorySize;
     c.CPUCount = self.CPUCount;
     c.directorySharingDevices = [[NSArray alloc] initWithArray:self.directorySharingDevices copyItems:YES];
+    c.graphicsDevices = [[NSArray alloc] initWithArray:self.graphicsDevices copyItems:YES];
     c.networkDevices = [[NSArray alloc] initWithArray:self.networkDevices copyItems:YES];
     c.serialPorts = [[NSArray alloc] initWithArray:self.serialPorts copyItems:YES];
     c.socketDevices = [[NSArray alloc] initWithArray:self.socketDevices copyItems:YES];
@@ -961,10 +1034,11 @@ static uint64_t gvz_query_max_ram_bytes(void) {
         return NO;
     }
     if (self.storageDevices.count > 1 || self.networkDevices.count > 1 ||
-        self.directorySharingDevices.count > 1 || self.socketDevices.count > 1) {
+        self.directorySharingDevices.count > 1 || self.socketDevices.count > 1 ||
+        self.graphicsDevices.count > 1) {
         if (error) {
             *error = gvz_error(VZErrorNotSupported,
-                               @"GunyahVZ v1 supports up to 1 virtio-blk, 1 virtio-net, 1 virtio-9p, and 1 virtio-vsock");
+                               @"GunyahVZ v1 supports up to 1 virtio-blk, 1 virtio-net, 1 virtio-9p, 1 virtio-vsock, and 1 virtio-gpu");
         }
         return NO;
     }
@@ -1148,15 +1222,27 @@ static uint64_t gvz_query_max_ram_bytes(void) {
         int hasDisk = (diskPath.length > 0) ? 1 : 0;
         int has9p = (sharePath.length > 0) ? 1 : 0;
         int hasVsock = (cfg.socketDevices.count > 0) ? 1 : 0;
+        int hasGpu = (cfg.graphicsDevices.count > 0) ? 1 : 0;
+        uint32_t gpuWidth = 800u, gpuHeight = 600u;
+        if (hasGpu && [cfg.graphicsDevices[0] isKindOfClass:[VZVirtioGraphicsDeviceConfiguration class]]) {
+            VZVirtioGraphicsDeviceConfiguration *gc =
+                (VZVirtioGraphicsDeviceConfiguration *)cfg.graphicsDevices[0];
+            if (gc.scanouts.count > 0) {
+                if (gc.scanouts[0].widthInPixels >= 320) gpuWidth = (uint32_t)gc.scanouts[0].widthInPixels;
+                if (gc.scanouts[0].heightInPixels >= 240) gpuHeight = (uint32_t)gc.scanouts[0].heightInPixels;
+            }
+        }
         kern_return_t kr = kIOReturnNoMemory;
-        if (hasDisk || enableNet || has9p || hasVsock) {
-            static const uint64_t kShmLadder[4] = {
+        if (hasDisk || enableNet || has9p || hasVsock || hasGpu) {
+            static const uint64_t kShmLadder[5] = {
+                8ULL * 1024ULL * 1024ULL,
                 4ULL * 1024ULL * 1024ULL,
                 2ULL * 1024ULL * 1024ULL,
                 1ULL * 1024ULL * 1024ULL,
                 256ULL * 1024ULL
             };
-            for (unsigned si = 0; si < 4u; ++si) {
+            unsigned startIdx = hasGpu ? 0u : 1u;
+            for (unsigned si = startIdx; si < 5u; ++si) {
                 kr = uke_hv_vm_create(&rt->vm, cfg.memorySize, kShmLadder[si],
                                       UKE_GUNYAH_DEFAULT_IPA_BASE);
                 if (kr == KERN_SUCCESS) break;
@@ -1220,7 +1306,7 @@ static uint64_t gvz_query_max_ram_bytes(void) {
                                              rt->vm.shm_ipa, rt->vm.shm_size,
                                              initrd_start, initrd_end, GVZ_UART_BASE,
                                              cmdline.UTF8String, rt->ncpus,
-                                             hasDisk, enableNet, has9p, hasVsock);
+                                             hasDisk, enableNet, has9p, hasVsock, hasGpu);
         kr = uke_hv_vm_load(&rt->vm, dtb_off, fdt, fdt_len);
         if (kr != KERN_SUCCESS) {
             gvz_teardown_runtime(rt);
@@ -1291,6 +1377,15 @@ static uint64_t gvz_query_max_ram_bytes(void) {
                 if (pthread_create(&rt->vsock_tid, NULL, gvz_vsock_rx_main, rt) == 0) {
                     rt->vsock_thread_started = 1;
                 }
+            }
+        }
+
+        if (hasGpu) {
+            if (uke_vgpu_init(&rt->gpu, gpuWidth, gpuHeight,
+                              dma_va, dma_ipa, dma_size, gvz_raise_irq, rt) == 0) {
+                VZVirtualMachine *sTmp = weakSelf;
+                rt->gpu.on_flush = gvz_gpu_flush_trampoline;
+                rt->gpu.flush_ctx = (__bridge void *)sTmp;
             }
         }
 

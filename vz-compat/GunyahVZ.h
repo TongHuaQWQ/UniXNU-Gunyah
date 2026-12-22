@@ -265,6 +265,40 @@ typedef NS_ENUM(NSInteger, VZDiskImageSynchronizationMode) {
 @end
 
 // ---------------------------------------------------------------------------
+// Graphics devices (VirtIO-GPU 2D)
+// ---------------------------------------------------------------------------
+@interface VZGraphicsDisplayConfiguration : NSObject <NSCopying>
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+@interface VZVirtioGraphicsScanoutConfiguration : VZGraphicsDisplayConfiguration
+- (instancetype)initWithWidthInPixels:(NSInteger)widthInPixels
+                       heightInPixels:(NSInteger)heightInPixels NS_DESIGNATED_INITIALIZER;
+@property NSInteger widthInPixels;
+@property NSInteger heightInPixels;
+@end
+
+@interface VZGraphicsDeviceConfiguration : NSObject <NSCopying>
++ (instancetype)new NS_UNAVAILABLE;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+@interface VZVirtioGraphicsDeviceConfiguration : VZGraphicsDeviceConfiguration
+- (instancetype)init NS_DESIGNATED_INITIALIZER;
+@property (copy) NSArray<VZVirtioGraphicsScanoutConfiguration *> *scanouts;
+@end
+
+typedef void (^VZGunyahDisplayFlushHandler)(const uint8_t *pixels,
+                                            uint32_t width,
+                                            uint32_t height,
+                                            uint32_t format,
+                                            uint32_t x,
+                                            uint32_t y,
+                                            uint32_t w,
+                                            uint32_t h);
+
+// ---------------------------------------------------------------------------
 // Virtual machine configuration
 // ---------------------------------------------------------------------------
 @interface VZVirtualMachineConfiguration : NSObject <NSCopying>
@@ -272,6 +306,7 @@ typedef NS_ENUM(NSInteger, VZDiskImageSynchronizationMode) {
 @property (readwrite) uint64_t memorySize;
 @property (readwrite) NSUInteger CPUCount;
 @property (readwrite, copy) NSArray<VZDirectorySharingDeviceConfiguration *> *directorySharingDevices;
+@property (readwrite, copy) NSArray<VZGraphicsDeviceConfiguration *> *graphicsDevices;
 @property (readwrite, copy) NSArray<VZNetworkDeviceConfiguration *> *networkDevices;
 @property (readwrite, copy) NSArray<VZSerialPortConfiguration *> *serialPorts;
 @property (readwrite, copy) NSArray<VZSocketDeviceConfiguration *> *socketDevices;
@@ -314,6 +349,7 @@ typedef NS_ENUM(NSInteger, VZDiskImageSynchronizationMode) {
 @property (readonly) BOOL canResume;
 @property (readonly) BOOL canRequestStop;
 @property (readonly, copy) NSArray<VZSocketDevice *> *socketDevices;
+@property (nullable, copy) VZGunyahDisplayFlushHandler gunyahDisplayFlushHandler;
 
 - (void)startWithCompletionHandler:(void (^)(NSError *_Nullable errorOrNil))completionHandler;
 - (void)stopWithCompletionHandler:(void (^)(NSError *_Nullable errorOrNil))completionHandler;

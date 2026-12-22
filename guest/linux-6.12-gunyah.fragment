@@ -74,6 +74,17 @@ CONFIG_9P_FS_POSIX_ACL=y
 # VirtIO-VSOCK host<->guest stream sockets (for libGunyahVZ VZVirtioSocketDevice / vfkit / Lima)
 CONFIG_VSOCKETS=y
 CONFIG_VIRTIO_VSOCKETS=y
+# VirtIO-GPU 2D DRM + fbdev console (for libGunyahVZ VZVirtioGraphicsDeviceConfiguration / gunyah-gui)
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+CONFIG_FB=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_DRM=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_DRM_VIRTIO_GPU=y
+CONFIG_FONT_SUPPORT=y
+CONFIG_FONTS=y
+CONFIG_FONT_8x16=y
 # Networking + container virtual networking (veth / bridge / NAT / iptables)
 CONFIG_NET=y
 CONFIG_INET=y

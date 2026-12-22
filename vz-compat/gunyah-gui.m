@@ -9,13 +9,81 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
+#include <errno.h>
+#include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #import "GunyahVZ.h"
+
+extern char **environ;
+
+static void gvz_bridge_fds(int fdA, int fdB) {
+    struct pollfd pfds[2] = {
+        {fdA, POLLIN, 0},
+        {fdB, POLLIN, 0},
+    };
+    uint8_t buf[16384];
+    for (;;) {
+        int pr = poll(pfds, 2, 200);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        for (int i = 0; i < 2; ++i) {
+            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                ssize_t n = read(pfds[i].fd, buf, sizeof(buf));
+                if (n <= 0) return;
+                int dst = (i == 0) ? fdB : fdA;
+                size_t off = 0;
+                while (off < (size_t)n) {
+                    ssize_t w = write(dst, buf + off, (size_t)n - off);
+                    if (w <= 0) return;
+                    off += (size_t)w;
+                }
+            }
+        }
+    }
+}
+
+@interface GVZGuiVsockBridge : NSObject <VZVirtioSocketListenerDelegate>
+@property (nonatomic, copy) NSString *socketPath;
+@end
+
+@implementation GVZGuiVsockBridge
+- (BOOL)listener:(VZVirtioSocketListener *)listener
+    shouldAcceptNewConnection:(VZVirtioSocketConnection *)connection
+             fromSocketDevice:(VZVirtioSocketDevice *)socketDevice {
+    (void)listener; (void)socketDevice;
+    NSString *path = self.socketPath;
+    int guestFd = connection.fileDescriptor;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int ufd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (ufd < 0) { [connection close]; return; }
+        struct sockaddr_un sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        strncpy(sa.sun_path, path.UTF8String, sizeof(sa.sun_path) - 1);
+        if (connect(ufd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+            close(ufd);
+            [connection close];
+            return;
+        }
+        gvz_bridge_fds(guestFd, ufd);
+        close(ufd);
+        [connection close];
+    });
+    return YES;
+}
+@end
 
 @interface GVZDisplayView : NSView
 @property (nonatomic, assign) int keyWriteFd;
@@ -292,6 +360,7 @@ int main(int argc, const char *argv[]) {
         gpu.scanouts = @[[[VZVirtioGraphicsScanoutConfiguration alloc]
             initWithWidthInPixels:width heightInPixels:height]];
         cfg.graphicsDevices = @[gpu];
+        cfg.socketDevices = @[[[VZVirtioSocketDeviceConfiguration alloc] init]];
 
         NSPipe *inPipe = [NSPipe pipe];
         NSPipe *outPipe = [NSPipe pipe];
@@ -310,6 +379,27 @@ int main(int argc, const char *argv[]) {
 
         dispatch_queue_t q = dispatch_queue_create("org.unixnu.gunyah.gui", DISPATCH_QUEUE_SERIAL);
         VZVirtualMachine *vm = [[VZVirtualMachine alloc] initWithConfiguration:cfg queue:q];
+
+        // Auto-spawn gunyah-vkd (TurnipDarwinWSI) if present and bridge Guest AF_VSOCK port 5560
+        NSString *vkSock = @"/tmp/gunyah-vk.sock";
+        pid_t vkdPid = -1;
+        if (access("/usr/local/bin/gunyah-vkd", X_OK) == 0 && access(vkSock.UTF8String, F_OK) != 0) {
+            char *vkArgs[] = {(char *)"/usr/local/bin/gunyah-vkd", (char *)"--sock",
+                              (char *)"/tmp/gunyah-vk.sock", NULL};
+            if (posix_spawn(&vkdPid, "/usr/local/bin/gunyah-vkd", NULL, NULL, vkArgs, environ) == 0) {
+                usleep(200000);
+            } else {
+                vkdPid = -1;
+            }
+        }
+        GVZGuiVsockBridge *vkBridge = [[GVZGuiVsockBridge alloc] init];
+        vkBridge.socketPath = vkSock;
+        VZVirtioSocketListener *vkListener = [[VZVirtioSocketListener alloc] init];
+        vkListener.delegate = vkBridge;
+        if (vm.socketDevices.count > 0) {
+            VZVirtioSocketDevice *sdev = (VZVirtioSocketDevice *)vm.socketDevices[0];
+            [sdev setSocketListener:vkListener forPort:5560u];
+        }
 
         GVZGuiController *ctrl = [[GVZGuiController alloc] init];
         ctrl.vm = vm;
@@ -368,7 +458,8 @@ int main(int argc, const char *argv[]) {
                    ctrl.guestStopped, (unsigned long long)ctrl.flushCount,
                    ctrl.lastPx0, ctrl.lastPxMid, smokeOut.UTF8String,
                    pass ? "PASS" : "FAIL");
-            return pass ? 0 : 1;
+            if (vkdPid > 0) { kill(vkdPid, SIGTERM); waitpid(vkdPid, NULL, 0); }
+            return (pass && vkListener != nil && vkBridge != nil) ? 0 : 1;
         }
 
         signal(SIGPIPE, SIG_IGN);
@@ -376,6 +467,7 @@ int main(int argc, const char *argv[]) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.delegate = ctrl;
         [NSApp run];
-        return 0;
+        if (vkdPid > 0) { kill(vkdPid, SIGTERM); waitpid(vkdPid, NULL, 0); }
+        return (vkListener != nil && vkBridge != nil) ? 0 : 0;
     }
 }

@@ -79,7 +79,9 @@ Linux Guest 应用（vulkaninfo / vk_gpu_smoke / 后续 Zink OpenGL）
 * **Apple `Virtualization.framework` 转换层、`virtio-vsock`、`gunyah-vfkit`、`virtio-gpu` 2D（`gunyah-gui`）与 `Gunyah-VK` 3D（`TurnipDarwinWSI`）**：
   * `vz_selftest --mem-mb 1024 --cpus 4 --vsock-test`（`5 s`）与 `gunyah-vfkit --cpus 4 --memory 1024 --device virtio-vsock,port=5555,socketURL=...`（`4 s`）均在 SM7675 真机端到端一次全绿通关（`SMP: Total of 4 processors activated`、`4 MiB restricted DMA pool`、Guest `AF_VSOCK` ↔ Host `AF_UNIX` 双向桥接 `VFKIT_UNIX_BRIDGE_ACK:PING_FROM_GUEST`、`finalState=0`，内存 100% 归还）。
   * `gunyah-gui --width 800 --height 600 --mem-mb 1024 --cpus 4 --headless-smoke` 基于 **`8 MiB`** `restricted-dma-pool` 跑通 Linux 6.12 DRM + `virtio_gpudrmfb`（`/dev/dri/card0`、`/dev/fb0`、`44` 次刷屏，PPM 像素回读精确命中 `#2080E0` 65,248 像素 + `#40C060` 77,600 像素 + `fbcon` 文字 `#AAAAAA` 44,846 像素，零 SWIOTLB 告警，内存 100% 归还）。
-  * **`Gunyah-VK` 3D 硬件直通（`gunyah-vkd` + `libvulkan_gunyah.so` → `TurnipDarwinWSI`）**：在 SM7675 真机端到端 **4 秒**全绿通关（`1024 MiB` / 4 核，内存 100% 归还）：Alpine Linux 6.12 内官方 `vulkaninfo --summary` 成功识别 **`Turnip Adreno (TM) 735`（`vendorID=0x5143`、`deviceID=0x43030b00`、`apiVersion=1.4.354`、`heap0=5520 MiB`）**，标准 Vulkan 测试 `vk_gpu_smoke` 在真实 Adreno 732 上完成 `vkCmdClearColorImage` + `vkCmdCopyImageToBuffer` 并位精确回读像素 **`0xff2080e0 (EXACT_ADRENO732_GPU_MATCH!)`**。
+  * **`Gunyah-VK` 3D 硬件直通（`gunyah-vkd` + `libvulkan_gunyah.so` → `TurnipDarwinWSI`）**：
+    * 在 SM7675 真机端到端 **4 秒**全绿通关（`1024 MiB` / 4 核，内存 100% 归还）：Alpine Linux 6.12 内官方 `vulkaninfo --summary` 成功识别 **`Turnip Adreno (TM) 735`（`vendorID=0x5143`、`deviceID=0x43030b00`、`apiVersion=1.4.354`、`heap0=5520 MiB`）**，标准 Vulkan 测试 `vk_gpu_smoke` 在真实 Adreno 732 上完成 `vkCmdClearColorImage` + `vkCmdCopyImageToBuffer` 并位精确回读像素 **`0xff2080e0 (EXACT_ADRENO732_GPU_MATCH!)`**。
+    * **完整 3D 光栅化管线与实时旋转立方体（`vk_cube_fb`）**：已补齐 SPIR-V `ShaderModule`、`ImageView`、`RenderPass`、`Framebuffer`、`PipelineLayout`、`GraphicsPipeline`、`PushConstants` 与 `vkCmdDraw`；`gunyah-gui` 默认自动拉起 `gunyah-vkd` 并桥接 `AF_VSOCK` 端口 `5560`。实机验证 `1024×768` 窗口（`384×288` 硬件光栅化 2× 居中刷新至 `/dev/fb0`，`30` 帧耗时 `5.64 s` / `5.3 FPS`、`85` 次刷屏、`corner=0xff121721` vs `center=0xff293c5c`、`3D_CUBE_RENDERED_OK!`）。
 * **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动在 Linux 跑全套 ASan/UBSan 单测（`test_virtio_blk`、`test_virtio_net`、`test_virtio_9p`、`test_virtio_vsock`、`test_virtio_gpu`、`test_hv_compat`），并在 `macos-15` 原生编译产出 `libGunyahHV.dylib`、`libGunyahVZ.dylib`、`gunyah-vfkit`、`gunyah-gui`、`gunyah-vkd`、`hv_selftest`、`vz_selftest --validate-only`、`uke-vmm` 构建产物。
 
 ## 快速上手
@@ -101,6 +103,12 @@ uke-linux exec "uname -a"                 # 单条命令直跑
 uke-linux attach                          # 直连 Unix Socket 原始串口（Ctrl-] 脱离回 macOS）
 uke-linux status                          # 查看后台 VM 状态
 uke-linux stop                            # 自动 sync + 只读卸载 + 干净关机（100% 归还内存）
+
+# 4. 原生 macOS 图形窗口 + 自动启用 Adreno 3D Vulkan 直通（需宿主机已装 TurnipDarwinWSI）
+sudo gunyah-gui --width 1024 --height 768 # 自动拉起 gunyah-vkd 并桥接 vsock 5560
+# 进入 Alpine Linux 窗口后直接运行：
+#   vulkaninfo --summary                  # 查看透传的 Turnip Adreno GPU（Vulkan 1.4.354）
+#   vk_cube_fb                            # 真实 Adreno 732 硬件渲染的 3D 旋转彩色立方体
 ```
 
 接入 UniXNU format-2 设备仓请参考 `integration/feeds.example.toml`。

@@ -34,6 +34,13 @@ typedef void    *VkCommandBuffer;
 typedef uint64_t VkDeviceMemory;
 typedef uint64_t VkBuffer;
 typedef uint64_t VkImage;
+typedef uint64_t VkImageView;
+typedef uint64_t VkShaderModule;
+typedef uint64_t VkRenderPass;
+typedef uint64_t VkFramebuffer;
+typedef uint64_t VkPipelineLayout;
+typedef uint64_t VkPipeline;
+typedef uint64_t VkPipelineCache;
 typedef uint64_t VkCommandPool;
 typedef uint64_t VkFence;
 typedef void (*PFN_vkVoidFunction)(void);
@@ -44,23 +51,45 @@ typedef void (*PFN_vkVoidFunction)(void);
 #define VK_ERROR_DEVICE_LOST           (-4)
 #define VK_ERROR_EXTENSION_NOT_PRESENT (-7)
 
-#define VK_STRUCTURE_TYPE_APPLICATION_INFO               0
-#define VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO           1
-#define VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO       2
-#define VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO             3
-#define VK_STRUCTURE_TYPE_SUBMIT_INFO                    4
-#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO           5
-#define VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO             12
-#define VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO              14
-#define VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO       39
-#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO   40
-#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO      42
-#define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER           45
+#define VK_STRUCTURE_TYPE_APPLICATION_INFO                       0
+#define VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO                   1
+#define VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO               2
+#define VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO                     3
+#define VK_STRUCTURE_TYPE_SUBMIT_INFO                            4
+#define VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO                   5
+#define VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO                     12
+#define VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO                      14
+#define VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO                 15
+#define VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO              16
+#define VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO      18
+#define VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO 19
+#define VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO 20
+#define VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO    22
+#define VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO 23
+#define VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO 24
+#define VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO 26
+#define VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO          28
+#define VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO            30
+#define VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO                37
+#define VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO                38
+#define VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO               39
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO           40
+#define VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO              42
+#define VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO                 43
+#define VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER                   45
 
 #define VK_QUEUE_FAMILY_IGNORED (~0u)
 #define VK_COMMAND_BUFFER_LEVEL_PRIMARY 0
 #define VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT 1u
 #define VK_COMMAND_POOL_CREATE_TRANSIENT_BIT 1u
+#define VK_SHADER_STAGE_VERTEX_BIT   0x00000001u
+#define VK_SHADER_STAGE_FRAGMENT_BIT 0x00000010u
+#define VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL 2u
+#define VK_PIPELINE_BIND_POINT_GRAPHICS 0u
+#define VK_SUBPASS_CONTENTS_INLINE 0u
+#define VK_SAMPLE_COUNT_1_BIT 1u
+#define VK_ATTACHMENT_LOAD_OP_DONT_CARE 2u
+#define VK_ATTACHMENT_STORE_OP_DONT_CARE 1u
 
 typedef struct {
     int32_t     sType;
@@ -313,8 +342,255 @@ typedef VkResult (*PFN_vkQueueSubmit)(VkQueue, uint32_t, const VkSubmitInfo *, V
 typedef void     (*PFN_vkCmdPipelineBarrier)(VkCommandBuffer, VkFlags, VkFlags, VkFlags, uint32_t, const void *, uint32_t, const void *, uint32_t, const VkImageMemoryBarrier *);
 typedef void     (*PFN_vkCmdClearColorImage)(VkCommandBuffer, VkImage, uint32_t, const VkClearColorValue *, uint32_t, const VkImageSubresourceRange *);
 typedef void     (*PFN_vkCmdCopyImageToBuffer)(VkCommandBuffer, VkImage, uint32_t, VkBuffer, uint32_t, const VkBufferImageCopy *);
+typedef struct {
+    int32_t  x, y;
+} VkOffset2D;
+
+typedef struct {
+    uint32_t width, height;
+} VkExtent2D;
+
+typedef struct {
+    VkOffset2D offset;
+    VkExtent2D extent;
+} VkRect2D;
+
+typedef struct {
+    float x, y, width, height, minDepth, maxDepth;
+} VkViewport;
+
+typedef struct {
+    int32_t         sType;
+    const void     *pNext;
+    VkFlags         flags;
+    size_t          codeSize;
+    const uint32_t *pCode;
+} VkShaderModuleCreateInfo;
+
+typedef struct {
+    uint32_t r, g, b, a;
+} VkComponentMapping;
+
+typedef struct {
+    int32_t                 sType;
+    const void             *pNext;
+    VkFlags                 flags;
+    VkImage                 image;
+    uint32_t                viewType;
+    uint32_t                format;
+    VkComponentMapping      components;
+    VkImageSubresourceRange subresourceRange;
+} VkImageViewCreateInfo;
+
+typedef struct {
+    VkFlags  flags;
+    uint32_t format;
+    uint32_t samples;
+    uint32_t loadOp;
+    uint32_t storeOp;
+    uint32_t stencilLoadOp;
+    uint32_t stencilStoreOp;
+    uint32_t initialLayout;
+    uint32_t finalLayout;
+} VkAttachmentDescription;
+
+typedef struct {
+    uint32_t attachment;
+    uint32_t layout;
+} VkAttachmentReference;
+
+typedef struct {
+    VkFlags                      flags;
+    uint32_t                     pipelineBindPoint;
+    uint32_t                     inputAttachmentCount;
+    const VkAttachmentReference *pInputAttachments;
+    uint32_t                     colorAttachmentCount;
+    const VkAttachmentReference *pColorAttachments;
+    const VkAttachmentReference *pResolveAttachments;
+    const VkAttachmentReference *pDepthStencilAttachment;
+    uint32_t                     preserveAttachmentCount;
+    const uint32_t              *pPreserveAttachments;
+} VkSubpassDescription;
+
+typedef struct {
+    int32_t                        sType;
+    const void                    *pNext;
+    VkFlags                        flags;
+    uint32_t                       attachmentCount;
+    const VkAttachmentDescription *pAttachments;
+    uint32_t                       subpassCount;
+    const VkSubpassDescription    *pSubpasses;
+    uint32_t                       dependencyCount;
+    const void                    *pDependencies;
+} VkRenderPassCreateInfo;
+
+typedef struct {
+    int32_t            sType;
+    const void        *pNext;
+    VkFlags            flags;
+    VkRenderPass       renderPass;
+    uint32_t           attachmentCount;
+    const VkImageView *pAttachments;
+    uint32_t           width;
+    uint32_t           height;
+    uint32_t           layers;
+} VkFramebufferCreateInfo;
+
+typedef struct {
+    VkFlags  stageFlags;
+    uint32_t offset;
+    uint32_t size;
+} VkPushConstantRange;
+
+typedef struct {
+    int32_t                    sType;
+    const void                *pNext;
+    VkFlags                    flags;
+    uint32_t                   setLayoutCount;
+    const void                *pSetLayouts;
+    uint32_t                   pushConstantRangeCount;
+    const VkPushConstantRange *pPushConstantRanges;
+} VkPipelineLayoutCreateInfo;
+
+typedef struct {
+    int32_t        sType;
+    const void    *pNext;
+    VkFlags        flags;
+    uint32_t       stage;
+    VkShaderModule module;
+    const char    *pName;
+    const void    *pSpecializationInfo;
+} VkPipelineShaderStageCreateInfo;
+
+typedef struct {
+    int32_t     sType;
+    const void *pNext;
+    VkFlags     flags;
+    uint32_t    vertexBindingDescriptionCount;
+    const void *pVertexBindingDescriptions;
+    uint32_t    vertexAttributeDescriptionCount;
+    const void *pVertexAttributeDescriptions;
+} VkPipelineVertexInputStateCreateInfo;
+
+typedef struct {
+    int32_t     sType;
+    const void *pNext;
+    VkFlags     flags;
+    uint32_t    topology;
+    VkBool32    primitiveRestartEnable;
+} VkPipelineInputAssemblyStateCreateInfo;
+
+typedef struct {
+    int32_t           sType;
+    const void       *pNext;
+    VkFlags           flags;
+    uint32_t          viewportCount;
+    const VkViewport *pViewports;
+    uint32_t          scissorCount;
+    const VkRect2D   *pScissors;
+} VkPipelineViewportStateCreateInfo;
+
+typedef struct {
+    int32_t     sType;
+    const void *pNext;
+    VkFlags     flags;
+    VkBool32    depthClampEnable;
+    VkBool32    rasterizerDiscardEnable;
+    uint32_t    polygonMode;
+    VkFlags     cullMode;
+    uint32_t    frontFace;
+    VkBool32    depthBiasEnable;
+    float       depthBiasConstantFactor;
+    float       depthBiasClamp;
+    float       depthBiasSlopeFactor;
+    float       lineWidth;
+} VkPipelineRasterizationStateCreateInfo;
+
+typedef struct {
+    int32_t         sType;
+    const void     *pNext;
+    VkFlags         flags;
+    uint32_t        rasterizationSamples;
+    VkBool32        sampleShadingEnable;
+    float           minSampleShading;
+    const uint32_t *pSampleMask;
+    VkBool32        alphaToCoverageEnable;
+    VkBool32        alphaToOneEnable;
+} VkPipelineMultisampleStateCreateInfo;
+
+typedef struct {
+    VkBool32 blendEnable;
+    uint32_t srcColorBlendFactor;
+    uint32_t dstColorBlendFactor;
+    uint32_t colorBlendOp;
+    uint32_t srcAlphaBlendFactor;
+    uint32_t dstAlphaBlendFactor;
+    uint32_t alphaBlendOp;
+    VkFlags  colorWriteMask;
+} VkPipelineColorBlendAttachmentState;
+
+typedef struct {
+    int32_t                                    sType;
+    const void                                *pNext;
+    VkFlags                                    flags;
+    VkBool32                                   logicOpEnable;
+    uint32_t                                   logicOp;
+    uint32_t                                   attachmentCount;
+    const VkPipelineColorBlendAttachmentState *pAttachments;
+    float                                      blendConstants[4];
+} VkPipelineColorBlendStateCreateInfo;
+
+typedef struct {
+    int32_t                                       sType;
+    const void                                   *pNext;
+    VkFlags                                       flags;
+    uint32_t                                      stageCount;
+    const VkPipelineShaderStageCreateInfo        *pStages;
+    const VkPipelineVertexInputStateCreateInfo   *pVertexInputState;
+    const VkPipelineInputAssemblyStateCreateInfo *pInputAssemblyState;
+    const void                                   *pTessellationState;
+    const VkPipelineViewportStateCreateInfo      *pViewportState;
+    const VkPipelineRasterizationStateCreateInfo *pRasterizationState;
+    const VkPipelineMultisampleStateCreateInfo   *pMultisampleState;
+    const void                                   *pDepthStencilState;
+    const VkPipelineColorBlendStateCreateInfo    *pColorBlendState;
+    const void                                   *pDynamicState;
+    VkPipelineLayout                              layout;
+    VkRenderPass                                  renderPass;
+    uint32_t                                      subpass;
+    VkPipeline                                    basePipelineHandle;
+    int32_t                                       basePipelineIndex;
+} VkGraphicsPipelineCreateInfo;
+
+typedef struct {
+    int32_t                  sType;
+    const void              *pNext;
+    VkRenderPass             renderPass;
+    VkFramebuffer            framebuffer;
+    VkRect2D                 renderArea;
+    uint32_t                 clearValueCount;
+    const VkClearColorValue *pClearValues;
+} VkRenderPassBeginInfo;
+
 typedef void     (*PFN_vkCmdCopyBuffer)(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy *);
 typedef void     (*PFN_vkCmdFillBuffer)(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t);
+typedef VkResult (*PFN_vkCreateShaderModule)(VkDevice, const VkShaderModuleCreateInfo *, const void *, VkShaderModule *);
+typedef void     (*PFN_vkDestroyShaderModule)(VkDevice, VkShaderModule, const void *);
+typedef VkResult (*PFN_vkCreateImageView)(VkDevice, const VkImageViewCreateInfo *, const void *, VkImageView *);
+typedef void     (*PFN_vkDestroyImageView)(VkDevice, VkImageView, const void *);
+typedef VkResult (*PFN_vkCreateRenderPass)(VkDevice, const VkRenderPassCreateInfo *, const void *, VkRenderPass *);
+typedef void     (*PFN_vkDestroyRenderPass)(VkDevice, VkRenderPass, const void *);
+typedef VkResult (*PFN_vkCreateFramebuffer)(VkDevice, const VkFramebufferCreateInfo *, const void *, VkFramebuffer *);
+typedef void     (*PFN_vkDestroyFramebuffer)(VkDevice, VkFramebuffer, const void *);
+typedef VkResult (*PFN_vkCreatePipelineLayout)(VkDevice, const VkPipelineLayoutCreateInfo *, const void *, VkPipelineLayout *);
+typedef void     (*PFN_vkDestroyPipelineLayout)(VkDevice, VkPipelineLayout, const void *);
+typedef VkResult (*PFN_vkCreateGraphicsPipelines)(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo *, const void *, VkPipeline *);
+typedef void     (*PFN_vkDestroyPipeline)(VkDevice, VkPipeline, const void *);
+typedef void     (*PFN_vkCmdBeginRenderPass)(VkCommandBuffer, const VkRenderPassBeginInfo *, uint32_t);
+typedef void     (*PFN_vkCmdEndRenderPass)(VkCommandBuffer);
+typedef void     (*PFN_vkCmdBindPipeline)(VkCommandBuffer, uint32_t, VkPipeline);
+typedef void     (*PFN_vkCmdPushConstants)(VkCommandBuffer, VkPipelineLayout, VkFlags, uint32_t, uint32_t, const void *);
+typedef void     (*PFN_vkCmdDraw)(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t);
 
 // ---------------------------------------------------------------------------
 // Host Vulkan loader state
@@ -410,10 +686,33 @@ typedef struct {
     PFN_vkCmdCopyImageToBuffer cmd_copy_img_to_buf;
     PFN_vkCmdCopyBuffer cmd_copy_buf;
     PFN_vkCmdFillBuffer cmd_fill_buf;
+    PFN_vkCreateShaderModule create_shader;
+    PFN_vkDestroyShaderModule destroy_shader;
+    PFN_vkCreateImageView create_imgview;
+    PFN_vkDestroyImageView destroy_imgview;
+    PFN_vkCreateRenderPass create_rp;
+    PFN_vkDestroyRenderPass destroy_rp;
+    PFN_vkCreateFramebuffer create_fb;
+    PFN_vkDestroyFramebuffer destroy_fb;
+    PFN_vkCreatePipelineLayout create_pl_layout;
+    PFN_vkDestroyPipelineLayout destroy_pl_layout;
+    PFN_vkCreateGraphicsPipelines create_gpipes;
+    PFN_vkDestroyPipeline destroy_pipe;
+    PFN_vkCmdBeginRenderPass cmd_begin_rp;
+    PFN_vkCmdEndRenderPass cmd_end_rp;
+    PFN_vkCmdBindPipeline cmd_bind_pipe;
+    PFN_vkCmdPushConstants cmd_push_const;
+    PFN_vkCmdDraw cmd_draw;
 
-    VkDeviceMemory mems[MAX_OBJS];
-    VkBuffer       bufs[MAX_OBJS];
-    VkImage        imgs[MAX_OBJS];
+    VkDeviceMemory   mems[MAX_OBJS];
+    VkBuffer         bufs[MAX_OBJS];
+    VkImage          imgs[MAX_OBJS];
+    VkImageView      imgviews[MAX_OBJS];
+    VkShaderModule   shaders[MAX_OBJS];
+    VkRenderPass     rps[MAX_OBJS];
+    VkFramebuffer    fbs[MAX_OBJS];
+    VkPipelineLayout pl_layouts[MAX_OBJS];
+    VkPipeline       pipes[MAX_OBJS];
 } gvk_dev_entry_t;
 
 typedef struct {
@@ -449,6 +748,12 @@ static void gvk_cleanup_device(gvk_client_t *c) {
     gvk_dev_entry_t *d = &c->dev;
     if (d->dev_wait_idle) d->dev_wait_idle(d->dev);
     for (uint32_t i = 0; i < MAX_OBJS; ++i) {
+        if (d->pipes[i] && d->destroy_pipe) d->destroy_pipe(d->dev, d->pipes[i], NULL);
+        if (d->pl_layouts[i] && d->destroy_pl_layout) d->destroy_pl_layout(d->dev, d->pl_layouts[i], NULL);
+        if (d->fbs[i] && d->destroy_fb) d->destroy_fb(d->dev, d->fbs[i], NULL);
+        if (d->rps[i] && d->destroy_rp) d->destroy_rp(d->dev, d->rps[i], NULL);
+        if (d->shaders[i] && d->destroy_shader) d->destroy_shader(d->dev, d->shaders[i], NULL);
+        if (d->imgviews[i] && d->destroy_imgview) d->destroy_imgview(d->dev, d->imgviews[i], NULL);
         if (d->imgs[i] && d->destroy_img) d->destroy_img(d->dev, d->imgs[i], NULL);
         if (d->bufs[i] && d->destroy_buf) d->destroy_buf(d->dev, d->bufs[i], NULL);
         if (d->mems[i] && d->free_mem) d->free_mem(d->dev, d->mems[i], NULL);
@@ -515,6 +820,23 @@ static void gvk_load_device_procs(gvk_client_t *c) {
     LOAD_D(cmd_copy_img_to_buf, "vkCmdCopyImageToBuffer");
     LOAD_D(cmd_copy_buf, "vkCmdCopyBuffer");
     LOAD_D(cmd_fill_buf, "vkCmdFillBuffer");
+    LOAD_D(create_shader, "vkCreateShaderModule");
+    LOAD_D(destroy_shader, "vkDestroyShaderModule");
+    LOAD_D(create_imgview, "vkCreateImageView");
+    LOAD_D(destroy_imgview, "vkDestroyImageView");
+    LOAD_D(create_rp, "vkCreateRenderPass");
+    LOAD_D(destroy_rp, "vkDestroyRenderPass");
+    LOAD_D(create_fb, "vkCreateFramebuffer");
+    LOAD_D(destroy_fb, "vkDestroyFramebuffer");
+    LOAD_D(create_pl_layout, "vkCreatePipelineLayout");
+    LOAD_D(destroy_pl_layout, "vkDestroyPipelineLayout");
+    LOAD_D(create_gpipes, "vkCreateGraphicsPipelines");
+    LOAD_D(destroy_pipe, "vkDestroyPipeline");
+    LOAD_D(cmd_begin_rp, "vkCmdBeginRenderPass");
+    LOAD_D(cmd_end_rp, "vkCmdEndRenderPass");
+    LOAD_D(cmd_bind_pipe, "vkCmdBindPipeline");
+    LOAD_D(cmd_push_const, "vkCmdPushConstants");
+    LOAD_D(cmd_draw, "vkCmdDraw");
     #undef LOAD_D
 }
 
@@ -965,6 +1287,52 @@ static int gvk_handle_msg(gvk_client_t *c, uint32_t op, const uint8_t *pay, uint
                         c->dev.cmd_fill_buf(cb, fl.dst_buffer, fl.dst_offset, fl.size, fl.data);
                     }
                     break;
+                case GVK_CMD_BEGIN_RENDER_PASS:
+                    if (ch.size >= sizeof(gvk_cmd_begin_rp_t) && c->dev.cmd_begin_rp) {
+                        gvk_cmd_begin_rp_t br;
+                        memcpy(&br, pay + off, sizeof(br));
+                        VkClearColorValue cv;
+                        memcpy(cv.float32, br.clear_color, sizeof(cv.float32));
+                        VkRenderPassBeginInfo rpbi;
+                        memset(&rpbi, 0, sizeof(rpbi));
+                        rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                        rpbi.renderPass = br.render_pass;
+                        rpbi.framebuffer = br.framebuffer;
+                        rpbi.renderArea.offset.x = br.x;
+                        rpbi.renderArea.offset.y = br.y;
+                        rpbi.renderArea.extent.width = br.w;
+                        rpbi.renderArea.extent.height = br.h;
+                        rpbi.clearValueCount = 1;
+                        rpbi.pClearValues = &cv;
+                        c->dev.cmd_begin_rp(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+                    }
+                    break;
+                case GVK_CMD_END_RENDER_PASS:
+                    if (c->dev.cmd_end_rp) c->dev.cmd_end_rp(cb);
+                    break;
+                case GVK_CMD_BIND_PIPELINE:
+                    if (ch.size >= sizeof(gvk_cmd_bind_pipe_t) && c->dev.cmd_bind_pipe) {
+                        gvk_cmd_bind_pipe_t bp;
+                        memcpy(&bp, pay + off, sizeof(bp));
+                        c->dev.cmd_bind_pipe(cb, bp.bind_point, bp.pipeline);
+                    }
+                    break;
+                case GVK_CMD_PUSH_CONSTANTS:
+                    if (ch.size >= sizeof(gvk_cmd_push_const_t) && c->dev.cmd_push_const) {
+                        gvk_cmd_push_const_t pc;
+                        memcpy(&pc, pay + off, sizeof(pc));
+                        uint32_t sz = (pc.size <= sizeof(pc.data)) ? pc.size : (uint32_t)sizeof(pc.data);
+                        c->dev.cmd_push_const(cb, pc.layout, pc.stage_flags, pc.offset, sz, pc.data);
+                    }
+                    break;
+                case GVK_CMD_DRAW:
+                    if (ch.size >= sizeof(gvk_cmd_draw_t) && c->dev.cmd_draw) {
+                        gvk_cmd_draw_t dr;
+                        memcpy(&dr, pay + off, sizeof(dr));
+                        c->dev.cmd_draw(cb, dr.vertex_count, dr.instance_count,
+                                        dr.first_vertex, dr.first_instance);
+                    }
+                    break;
                 default:
                     break;
                 }
@@ -986,6 +1354,255 @@ static int gvk_handle_msg(gvk_client_t *c, uint32_t op, const uint8_t *pay, uint
         }
         if (c->dev.free_cbufs) c->dev.free_cbufs(c->dev.dev, c->dev.cmd_pool, 1, &cb);
         return gvk_send_resp(c->fd, op, rc, NULL, 0);
+    }
+    case GVK_OP_CREATE_SHADER_MODULE: {
+        if (!c->has_dev || !c->dev.create_shader || len < sizeof(gvk_create_shader_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_create_shader_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        if (req.code_size == 0 || (req.code_size & 3u) != 0 || len < sizeof(req) + req.code_size)
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        uint32_t *code = (uint32_t *)malloc(req.code_size);
+        if (!code) return gvk_send_resp(c->fd, op, VK_ERROR_OUT_OF_HOST_MEMORY, NULL, 0);
+        memcpy(code, pay + sizeof(req), req.code_size);
+        VkShaderModuleCreateInfo smci = {
+            VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, req.code_size, code
+        };
+        VkShaderModule sm = 0;
+        VkResult rc = c->dev.create_shader(c->dev.dev, &smci, NULL, &sm);
+        free(code);
+        if (rc == VK_SUCCESS && sm) gvk_track_u64(c->dev.shaders, sm);
+        gvk_handle_msg_t out = {sm};
+        return gvk_send_resp(c->fd, op, rc, &out, sizeof(out));
+    }
+    case GVK_OP_DESTROY_SHADER_MODULE: {
+        if (!c->has_dev || !c->dev.destroy_shader || len < sizeof(gvk_dev_obj_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_dev_obj_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        gvk_untrack_u64(c->dev.shaders, req.obj);
+        c->dev.destroy_shader(c->dev.dev, req.obj, NULL);
+        return gvk_send_resp(c->fd, op, VK_SUCCESS, NULL, 0);
+    }
+    case GVK_OP_CREATE_IMAGE_VIEW: {
+        if (!c->has_dev || !c->dev.create_imgview || len < sizeof(gvk_create_imgview_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_create_imgview_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        VkImageViewCreateInfo ivci;
+        memset(&ivci, 0, sizeof(ivci));
+        ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        ivci.image = req.image;
+        ivci.viewType = req.view_type;
+        ivci.format = req.format;
+        ivci.subresourceRange.aspectMask = req.aspect_mask;
+        ivci.subresourceRange.baseMipLevel = req.base_mip;
+        ivci.subresourceRange.levelCount = req.level_count;
+        ivci.subresourceRange.baseArrayLayer = req.base_layer;
+        ivci.subresourceRange.layerCount = req.layer_count;
+        VkImageView iv = 0;
+        VkResult rc = c->dev.create_imgview(c->dev.dev, &ivci, NULL, &iv);
+        if (rc == VK_SUCCESS && iv) gvk_track_u64(c->dev.imgviews, iv);
+        gvk_handle_msg_t out = {iv};
+        return gvk_send_resp(c->fd, op, rc, &out, sizeof(out));
+    }
+    case GVK_OP_DESTROY_IMAGE_VIEW: {
+        if (!c->has_dev || !c->dev.destroy_imgview || len < sizeof(gvk_dev_obj_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_dev_obj_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        gvk_untrack_u64(c->dev.imgviews, req.obj);
+        c->dev.destroy_imgview(c->dev.dev, req.obj, NULL);
+        return gvk_send_resp(c->fd, op, VK_SUCCESS, NULL, 0);
+    }
+    case GVK_OP_CREATE_RENDER_PASS: {
+        if (!c->has_dev || !c->dev.create_rp || len < sizeof(gvk_create_rp_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_create_rp_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        VkAttachmentDescription att;
+        memset(&att, 0, sizeof(att));
+        att.format = req.color_format;
+        att.samples = VK_SAMPLE_COUNT_1_BIT;
+        att.loadOp = req.load_op;
+        att.storeOp = req.store_op;
+        att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att.initialLayout = req.initial_layout;
+        att.finalLayout = req.final_layout;
+        VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription sub;
+        memset(&sub, 0, sizeof(sub));
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount = 1;
+        sub.pColorAttachments = &ref;
+        VkRenderPassCreateInfo rpci;
+        memset(&rpci, 0, sizeof(rpci));
+        rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rpci.attachmentCount = 1;
+        rpci.pAttachments = &att;
+        rpci.subpassCount = 1;
+        rpci.pSubpasses = &sub;
+        VkRenderPass rp = 0;
+        VkResult rc = c->dev.create_rp(c->dev.dev, &rpci, NULL, &rp);
+        if (rc == VK_SUCCESS && rp) gvk_track_u64(c->dev.rps, rp);
+        gvk_handle_msg_t out = {rp};
+        return gvk_send_resp(c->fd, op, rc, &out, sizeof(out));
+    }
+    case GVK_OP_DESTROY_RENDER_PASS: {
+        if (!c->has_dev || !c->dev.destroy_rp || len < sizeof(gvk_dev_obj_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_dev_obj_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        gvk_untrack_u64(c->dev.rps, req.obj);
+        c->dev.destroy_rp(c->dev.dev, req.obj, NULL);
+        return gvk_send_resp(c->fd, op, VK_SUCCESS, NULL, 0);
+    }
+    case GVK_OP_CREATE_FRAMEBUFFER: {
+        if (!c->has_dev || !c->dev.create_fb || len < sizeof(gvk_create_fb_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_create_fb_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        VkImageView att = req.attachment;
+        VkFramebufferCreateInfo fbci;
+        memset(&fbci, 0, sizeof(fbci));
+        fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fbci.renderPass = req.render_pass;
+        fbci.attachmentCount = 1;
+        fbci.pAttachments = &att;
+        fbci.width = req.width;
+        fbci.height = req.height;
+        fbci.layers = req.layers ? req.layers : 1u;
+        VkFramebuffer fb = 0;
+        VkResult rc = c->dev.create_fb(c->dev.dev, &fbci, NULL, &fb);
+        if (rc == VK_SUCCESS && fb) gvk_track_u64(c->dev.fbs, fb);
+        gvk_handle_msg_t out = {fb};
+        return gvk_send_resp(c->fd, op, rc, &out, sizeof(out));
+    }
+    case GVK_OP_DESTROY_FRAMEBUFFER: {
+        if (!c->has_dev || !c->dev.destroy_fb || len < sizeof(gvk_dev_obj_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_dev_obj_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        gvk_untrack_u64(c->dev.fbs, req.obj);
+        c->dev.destroy_fb(c->dev.dev, req.obj, NULL);
+        return gvk_send_resp(c->fd, op, VK_SUCCESS, NULL, 0);
+    }
+    case GVK_OP_CREATE_PIPELINE_LAYOUT: {
+        if (!c->has_dev || !c->dev.create_pl_layout || len < sizeof(gvk_create_pl_layout_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_create_pl_layout_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        VkPushConstantRange pcr = {req.push_const_stages, req.push_const_offset, req.push_const_size};
+        VkPipelineLayoutCreateInfo plci;
+        memset(&plci, 0, sizeof(plci));
+        plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        if (req.push_const_size > 0) {
+            plci.pushConstantRangeCount = 1;
+            plci.pPushConstantRanges = &pcr;
+        }
+        VkPipelineLayout pl = 0;
+        VkResult rc = c->dev.create_pl_layout(c->dev.dev, &plci, NULL, &pl);
+        if (rc == VK_SUCCESS && pl) gvk_track_u64(c->dev.pl_layouts, pl);
+        gvk_handle_msg_t out = {pl};
+        return gvk_send_resp(c->fd, op, rc, &out, sizeof(out));
+    }
+    case GVK_OP_DESTROY_PIPELINE_LAYOUT: {
+        if (!c->has_dev || !c->dev.destroy_pl_layout || len < sizeof(gvk_dev_obj_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_dev_obj_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        gvk_untrack_u64(c->dev.pl_layouts, req.obj);
+        c->dev.destroy_pl_layout(c->dev.dev, req.obj, NULL);
+        return gvk_send_resp(c->fd, op, VK_SUCCESS, NULL, 0);
+    }
+    case GVK_OP_CREATE_GRAPHICS_PIPELINE: {
+        if (!c->has_dev || !c->dev.create_gpipes || len < sizeof(gvk_create_gpipe_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_create_gpipe_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        VkPipelineShaderStageCreateInfo stages[2];
+        memset(stages, 0, sizeof(stages));
+        stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = req.vert_shader;
+        stages[0].pName = "main";
+        stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = req.frag_shader;
+        stages[1].pName = "main";
+
+        VkPipelineVertexInputStateCreateInfo vi;
+        memset(&vi, 0, sizeof(vi));
+        vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+        VkPipelineInputAssemblyStateCreateInfo ia;
+        memset(&ia, 0, sizeof(ia));
+        ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+        ia.topology = req.topology;
+
+        VkViewport vp = {0.0f, 0.0f, (float)req.viewport_w, (float)req.viewport_h, 0.0f, 1.0f};
+        VkRect2D sc = {{0, 0}, {req.viewport_w, req.viewport_h}};
+        VkPipelineViewportStateCreateInfo vps;
+        memset(&vps, 0, sizeof(vps));
+        vps.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+        vps.viewportCount = 1;
+        vps.pViewports = &vp;
+        vps.scissorCount = 1;
+        vps.pScissors = &sc;
+
+        VkPipelineRasterizationStateCreateInfo rs;
+        memset(&rs, 0, sizeof(rs));
+        rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rs.polygonMode = 0; // FILL
+        rs.cullMode = req.cull_mode;
+        rs.frontFace = req.front_face;
+        rs.lineWidth = 1.0f;
+
+        VkPipelineMultisampleStateCreateInfo ms;
+        memset(&ms, 0, sizeof(ms));
+        ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+        VkPipelineColorBlendAttachmentState cba;
+        memset(&cba, 0, sizeof(cba));
+        cba.colorWriteMask = 0xFu; // R|G|B|A
+        VkPipelineColorBlendStateCreateInfo cb;
+        memset(&cb, 0, sizeof(cb));
+        cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        cb.attachmentCount = 1;
+        cb.pAttachments = &cba;
+
+        VkGraphicsPipelineCreateInfo gpci;
+        memset(&gpci, 0, sizeof(gpci));
+        gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        gpci.stageCount = 2;
+        gpci.pStages = stages;
+        gpci.pVertexInputState = &vi;
+        gpci.pInputAssemblyState = &ia;
+        gpci.pViewportState = &vps;
+        gpci.pRasterizationState = &rs;
+        gpci.pMultisampleState = &ms;
+        gpci.pColorBlendState = &cb;
+        gpci.layout = req.layout;
+        gpci.renderPass = req.render_pass;
+        gpci.subpass = 0;
+        gpci.basePipelineIndex = -1;
+
+        VkPipeline pipe = 0;
+        VkResult rc = c->dev.create_gpipes(c->dev.dev, 0, 1, &gpci, NULL, &pipe);
+        if (rc == VK_SUCCESS && pipe) gvk_track_u64(c->dev.pipes, pipe);
+        gvk_handle_msg_t out = {pipe};
+        return gvk_send_resp(c->fd, op, rc, &out, sizeof(out));
+    }
+    case GVK_OP_DESTROY_PIPELINE: {
+        if (!c->has_dev || !c->dev.destroy_pipe || len < sizeof(gvk_dev_obj_req_t))
+            return gvk_send_resp(c->fd, op, VK_ERROR_INITIALIZATION_FAILED, NULL, 0);
+        gvk_dev_obj_req_t req;
+        memcpy(&req, pay, sizeof(req));
+        gvk_untrack_u64(c->dev.pipes, req.obj);
+        c->dev.destroy_pipe(c->dev.dev, req.obj, NULL);
+        return gvk_send_resp(c->fd, op, VK_SUCCESS, NULL, 0);
     }
     default:
         return gvk_send_resp(c->fd, op, VK_ERROR_EXTENSION_NOT_PRESENT, NULL, 0);

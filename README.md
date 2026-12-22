@@ -79,7 +79,9 @@ Linux Guest App (vulkaninfo / vk_gpu_smoke / future Zink OpenGL)
 * **Apple `Virtualization.framework` Layer, `virtio-vsock`, `gunyah-vfkit`, `virtio-gpu` 2D (`gunyah-gui`) & `Gunyah-VK` 3D (`TurnipDarwinWSI`)**:
   * `vz_selftest --mem-mb 1024 --cpus 4 --vsock-test` (`5 s`) and `gunyah-vfkit --cpus 4 --memory 1024 --device virtio-vsock,port=5555,socketURL=...` (`4 s`) both passed end-to-end on SM7675 (`SMP: Total of 4 processors activated`, `4 MiB restricted DMA pool`, Guest `AF_VSOCK` ↔ Host `AF_UNIX` bridge `VFKIT_UNIX_BRIDGE_ACK:PING_FROM_GUEST`, `finalState=0`, 100% memory reclaimed).
   * `gunyah-gui --width 800 --height 600 --mem-mb 1024 --cpus 4 --headless-smoke` booted Linux 6.12 DRM + `virtio_gpudrmfb` over an **`8 MiB`** `restricted-dma-pool` (`/dev/dri/card0`, `/dev/fb0`, `44` flushes, exact RGB pixel readback `#2080E0` 65,248 px + `#40C060` 77,600 px + `fbcon` `#AAAAAA` 44,846 px, zero SWIOTLB errors, 100% memory reclaimed).
-  * **`Gunyah-VK` 3D Hardware Passthrough (`gunyah-vkd` + `libvulkan_gunyah.so` → `TurnipDarwinWSI`)**: End-to-end verified in **4 s** on SM7675 (`1024 MiB` / 4 vCPUs, 100% memory reclaimed): inside Alpine Linux 6.12, official `vulkaninfo --summary` enumerates **`Turnip Adreno (TM) 735` (`vendorID=0x5143`, `deviceID=0x43030b00`, `apiVersion=1.4.354`, `heap0=5520 MiB`)**, and `vk_gpu_smoke` executes `vkCmdClearColorImage` + `vkCmdCopyImageToBuffer` on the real Adreno 732 GPU with bit-exact pixel readback **`0xff2080e0 (EXACT_ADRENO732_GPU_MATCH!)`**.
+  * **`Gunyah-VK` 3D Hardware Passthrough (`gunyah-vkd` + `libvulkan_gunyah.so` → `TurnipDarwinWSI`)**:
+    * End-to-end verified in **4 s** on SM7675 (`1024 MiB` / 4 vCPUs, 100% memory reclaimed): inside Alpine Linux 6.12, official `vulkaninfo --summary` enumerates **`Turnip Adreno (TM) 735` (`vendorID=0x5143`, `deviceID=0x43030b00`, `apiVersion=1.4.354`, `heap0=5520 MiB`)**, and `vk_gpu_smoke` executes `vkCmdClearColorImage` + `vkCmdCopyImageToBuffer` on the real Adreno 732 GPU with bit-exact pixel readback **`0xff2080e0 (EXACT_ADRENO732_GPU_MATCH!)`**.
+    * **Full 3D Graphics Pipeline & Live Shaded Cube (`vk_cube_fb`)**: Supports SPIR-V `ShaderModule`, `ImageView`, `RenderPass`, `Framebuffer`, `PipelineLayout`, `GraphicsPipeline`, `PushConstants`, and `vkCmdDraw`; `gunyah-gui` automatically spawns `gunyah-vkd` and bridges Guest `AF_VSOCK` port `5560`. Verified on-device at `1024×768` (`384×288` hardware rasterization upscaled 2× to `/dev/fb0`, `30 frames` in `5.64 s` / `5.3 FPS`, `85` display flushes, `corner=0xff121721` vs `center=0xff293c5c`, `3D_CUBE_RENDERED_OK!`).
 * **GitHub Actions CI (`.github/workflows/ci.yml`)**: Automatically runs Linux ASan/UBSan unit tests (`test_virtio_blk`, `test_virtio_net`, `test_virtio_9p`, `test_virtio_vsock`, `test_virtio_gpu`, `test_hv_compat`) and native `macos-15` ARM64 builds (`libGunyahHV.dylib`, `libGunyahVZ.dylib`, `gunyah-vfkit`, `gunyah-gui`, `gunyah-vkd`, `hv_selftest`, `vz_selftest --validate-only`, `uke-vmm`).
 
 ## Quick Start
@@ -101,6 +103,12 @@ uke-linux exec "uname -a"                 # Run a single command
 uke-linux attach                          # Direct attach to raw serial Unix socket (Ctrl-] to detach)
 uke-linux status                          # Show background VM status
 uke-linux stop                            # Sync, remount ro & power off (100% RAM reclaimed)
+
+# 4. Native macOS GUI window with automatic Adreno 3D Vulkan passthrough (TurnipDarwinWSI)
+sudo gunyah-gui --width 1024 --height 768 # Auto-spawns gunyah-vkd & bridges vsock port 5560
+# Inside the Alpine Linux window:
+#   vulkaninfo --summary                  # Verify Turnip Adreno GPU (Vulkan 1.4.354)
+#   vk_cube_fb                            # Live hardware-rendered 3D rotating cube on /dev/fb0
 ```
 
 See `integration/feeds.example.toml` for wiring `UniXNU-Gunyah` into UniXNU format-2 device repositories.

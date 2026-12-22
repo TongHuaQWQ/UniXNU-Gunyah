@@ -48,6 +48,18 @@ enum gvk_opcode {
     GVK_OP_GET_IMG_MEM_REQ          = 28,
     GVK_OP_BIND_IMG_MEM             = 29,
     GVK_OP_SUBMIT_CMDS              = 30,
+    GVK_OP_CREATE_SHADER_MODULE     = 31,
+    GVK_OP_DESTROY_SHADER_MODULE    = 32,
+    GVK_OP_CREATE_IMAGE_VIEW        = 33,
+    GVK_OP_DESTROY_IMAGE_VIEW       = 34,
+    GVK_OP_CREATE_RENDER_PASS       = 35,
+    GVK_OP_DESTROY_RENDER_PASS      = 36,
+    GVK_OP_CREATE_FRAMEBUFFER       = 37,
+    GVK_OP_DESTROY_FRAMEBUFFER      = 38,
+    GVK_OP_CREATE_PIPELINE_LAYOUT   = 39,
+    GVK_OP_DESTROY_PIPELINE_LAYOUT  = 40,
+    GVK_OP_CREATE_GRAPHICS_PIPELINE = 41,
+    GVK_OP_DESTROY_PIPELINE         = 42,
 };
 
 // Compact recorded command opcodes shipped in GVK_OP_SUBMIT_CMDS
@@ -57,6 +69,11 @@ enum gvk_cmd_op {
     GVK_CMD_COPY_IMAGE_TO_BUFFER    = 3,
     GVK_CMD_COPY_BUFFER             = 4,
     GVK_CMD_FILL_BUFFER             = 5,
+    GVK_CMD_BEGIN_RENDER_PASS       = 6,
+    GVK_CMD_END_RENDER_PASS         = 7,
+    GVK_CMD_BIND_PIPELINE           = 8,
+    GVK_CMD_PUSH_CONSTANTS          = 9,
+    GVK_CMD_DRAW                    = 10,
 };
 
 typedef struct {
@@ -253,6 +270,108 @@ typedef struct {
     uint32_t data;
     uint32_t pad;
 } __attribute__((packed)) gvk_cmd_fill_buf_t;
+
+// 3D Graphics Pipeline object creation requests
+typedef struct {
+    uint64_t device;
+    uint32_t code_size;
+    uint32_t pad;
+    /* followed by code_size bytes of SPIR-V */
+} __attribute__((packed)) gvk_create_shader_req_t;
+
+typedef struct {
+    uint64_t device;
+    uint64_t image;
+    uint32_t view_type;
+    uint32_t format;
+    uint32_t aspect_mask;
+    uint32_t base_mip;
+    uint32_t level_count;
+    uint32_t base_layer;
+    uint32_t layer_count;
+    uint32_t pad;
+} __attribute__((packed)) gvk_create_imgview_req_t;
+
+typedef struct {
+    uint64_t device;
+    uint32_t color_format;
+    uint32_t load_op;
+    uint32_t store_op;
+    uint32_t initial_layout;
+    uint32_t final_layout;
+    uint32_t pad;
+} __attribute__((packed)) gvk_create_rp_req_t;
+
+typedef struct {
+    uint64_t device;
+    uint64_t render_pass;
+    uint64_t attachment;
+    uint32_t width;
+    uint32_t height;
+    uint32_t layers;
+    uint32_t pad;
+} __attribute__((packed)) gvk_create_fb_req_t;
+
+typedef struct {
+    uint64_t device;
+    uint32_t push_const_stages;
+    uint32_t push_const_offset;
+    uint32_t push_const_size;
+    uint32_t pad;
+} __attribute__((packed)) gvk_create_pl_layout_req_t;
+
+typedef struct {
+    uint64_t device;
+    uint64_t layout;
+    uint64_t render_pass;
+    uint64_t vert_shader;
+    uint64_t frag_shader;
+    uint32_t topology;
+    uint32_t cull_mode;
+    uint32_t front_face;
+    uint32_t viewport_w;
+    uint32_t viewport_h;
+    uint32_t pad;
+} __attribute__((packed)) gvk_create_gpipe_req_t;
+
+// 3D Graphics Pipeline recorded commands
+typedef struct {
+    gvk_cmd_hdr_t hdr;
+    uint64_t render_pass;
+    uint64_t framebuffer;
+    int32_t  x, y;
+    uint32_t w, h;
+    float    clear_color[4];
+} __attribute__((packed)) gvk_cmd_begin_rp_t;
+
+typedef struct {
+    gvk_cmd_hdr_t hdr;
+} __attribute__((packed)) gvk_cmd_end_rp_t;
+
+typedef struct {
+    gvk_cmd_hdr_t hdr;
+    uint32_t bind_point;
+    uint32_t pad;
+    uint64_t pipeline;
+} __attribute__((packed)) gvk_cmd_bind_pipe_t;
+
+typedef struct {
+    gvk_cmd_hdr_t hdr;
+    uint64_t layout;
+    uint32_t stage_flags;
+    uint32_t offset;
+    uint32_t size;
+    uint32_t pad;
+    uint8_t  data[128];
+} __attribute__((packed)) gvk_cmd_push_const_t;
+
+typedef struct {
+    gvk_cmd_hdr_t hdr;
+    uint32_t vertex_count;
+    uint32_t instance_count;
+    uint32_t first_vertex;
+    uint32_t first_instance;
+} __attribute__((packed)) gvk_cmd_draw_t;
 
 // Exact blocking stream I/O helpers
 static inline int gvk_read_full(int fd, void *buf, size_t len) {

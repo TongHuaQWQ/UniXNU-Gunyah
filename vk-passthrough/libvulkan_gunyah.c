@@ -924,6 +924,258 @@ static VKAPI_ATTR VkResult VKAPI_CALL gvk_ResetFences(
 }
 
 // ---------------------------------------------------------------------------
+// 3D Graphics Pipeline: ShaderModule, ImageView, RenderPass, Framebuffer,
+// PipelineLayout, GraphicsPipelines & RenderPass/Draw Commands
+// ---------------------------------------------------------------------------
+static VKAPI_ATTR VkResult VKAPI_CALL gvk_CreateShaderModule(
+    VkDevice device, const VkShaderModuleCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkShaderModule *pShaderModule) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pCreateInfo || !pShaderModule || pCreateInfo->codeSize == 0)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    size_t total = sizeof(gvk_create_shader_req_t) + pCreateInfo->codeSize;
+    uint8_t *buf = (uint8_t *)malloc(total);
+    if (!buf) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    gvk_create_shader_req_t req = {d->host_dev, (uint32_t)pCreateInfo->codeSize, 0};
+    memcpy(buf, &req, sizeof(req));
+    memcpy(buf + sizeof(req), pCreateInfo->pCode, pCreateInfo->codeSize);
+    gvk_handle_msg_t out = {0};
+    uint32_t rlen = sizeof(out);
+    VkResult rc = gvk_rpc(d->inst, GVK_OP_CREATE_SHADER_MODULE, buf, (uint32_t)total, &out, &rlen);
+    free(buf);
+    if (rc == VK_SUCCESS) *pShaderModule = (VkShaderModule)out.handle;
+    return rc;
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_DestroyShaderModule(
+    VkDevice device, VkShaderModule shaderModule, const VkAllocationCallbacks *pAllocator) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !shaderModule) return;
+    gvk_dev_obj_req_t req = {d->host_dev, (uint64_t)shaderModule};
+    (void)gvk_rpc(d->inst, GVK_OP_DESTROY_SHADER_MODULE, &req, sizeof(req), NULL, NULL);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL gvk_CreateImageView(
+    VkDevice device, const VkImageViewCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkImageView *pView) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pCreateInfo || !pView) return VK_ERROR_INITIALIZATION_FAILED;
+    gvk_create_imgview_req_t req = {
+        d->host_dev, (uint64_t)pCreateInfo->image,
+        (uint32_t)pCreateInfo->viewType, (uint32_t)pCreateInfo->format,
+        pCreateInfo->subresourceRange.aspectMask,
+        pCreateInfo->subresourceRange.baseMipLevel,
+        pCreateInfo->subresourceRange.levelCount,
+        pCreateInfo->subresourceRange.baseArrayLayer,
+        pCreateInfo->subresourceRange.layerCount, 0
+    };
+    gvk_handle_msg_t out = {0};
+    uint32_t rlen = sizeof(out);
+    VkResult rc = gvk_rpc(d->inst, GVK_OP_CREATE_IMAGE_VIEW, &req, sizeof(req), &out, &rlen);
+    if (rc == VK_SUCCESS) *pView = (VkImageView)out.handle;
+    return rc;
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_DestroyImageView(
+    VkDevice device, VkImageView imageView, const VkAllocationCallbacks *pAllocator) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !imageView) return;
+    gvk_dev_obj_req_t req = {d->host_dev, (uint64_t)imageView};
+    (void)gvk_rpc(d->inst, GVK_OP_DESTROY_IMAGE_VIEW, &req, sizeof(req), NULL, NULL);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL gvk_CreateRenderPass(
+    VkDevice device, const VkRenderPassCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkRenderPass *pRenderPass) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pCreateInfo || pCreateInfo->attachmentCount == 0 || !pRenderPass)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    const VkAttachmentDescription *att = &pCreateInfo->pAttachments[0];
+    gvk_create_rp_req_t req = {
+        d->host_dev, (uint32_t)att->format, (uint32_t)att->loadOp,
+        (uint32_t)att->storeOp, (uint32_t)att->initialLayout,
+        (uint32_t)att->finalLayout, 0
+    };
+    gvk_handle_msg_t out = {0};
+    uint32_t rlen = sizeof(out);
+    VkResult rc = gvk_rpc(d->inst, GVK_OP_CREATE_RENDER_PASS, &req, sizeof(req), &out, &rlen);
+    if (rc == VK_SUCCESS) *pRenderPass = (VkRenderPass)out.handle;
+    return rc;
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_DestroyRenderPass(
+    VkDevice device, VkRenderPass renderPass, const VkAllocationCallbacks *pAllocator) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !renderPass) return;
+    gvk_dev_obj_req_t req = {d->host_dev, (uint64_t)renderPass};
+    (void)gvk_rpc(d->inst, GVK_OP_DESTROY_RENDER_PASS, &req, sizeof(req), NULL, NULL);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL gvk_CreateFramebuffer(
+    VkDevice device, const VkFramebufferCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkFramebuffer *pFramebuffer) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pCreateInfo || pCreateInfo->attachmentCount == 0 || !pFramebuffer)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    gvk_create_fb_req_t req = {
+        d->host_dev, (uint64_t)pCreateInfo->renderPass,
+        (uint64_t)pCreateInfo->pAttachments[0],
+        pCreateInfo->width, pCreateInfo->height, pCreateInfo->layers, 0
+    };
+    gvk_handle_msg_t out = {0};
+    uint32_t rlen = sizeof(out);
+    VkResult rc = gvk_rpc(d->inst, GVK_OP_CREATE_FRAMEBUFFER, &req, sizeof(req), &out, &rlen);
+    if (rc == VK_SUCCESS) *pFramebuffer = (VkFramebuffer)out.handle;
+    return rc;
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_DestroyFramebuffer(
+    VkDevice device, VkFramebuffer framebuffer, const VkAllocationCallbacks *pAllocator) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !framebuffer) return;
+    gvk_dev_obj_req_t req = {d->host_dev, (uint64_t)framebuffer};
+    (void)gvk_rpc(d->inst, GVK_OP_DESTROY_FRAMEBUFFER, &req, sizeof(req), NULL, NULL);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL gvk_CreatePipelineLayout(
+    VkDevice device, const VkPipelineLayoutCreateInfo *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkPipelineLayout *pPipelineLayout) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pCreateInfo || !pPipelineLayout) return VK_ERROR_INITIALIZATION_FAILED;
+    gvk_create_pl_layout_req_t req = {d->host_dev, 0, 0, 0, 0};
+    if (pCreateInfo->pushConstantRangeCount > 0 && pCreateInfo->pPushConstantRanges) {
+        req.push_const_stages = pCreateInfo->pPushConstantRanges[0].stageFlags;
+        req.push_const_offset = pCreateInfo->pPushConstantRanges[0].offset;
+        req.push_const_size   = pCreateInfo->pPushConstantRanges[0].size;
+    }
+    gvk_handle_msg_t out = {0};
+    uint32_t rlen = sizeof(out);
+    VkResult rc = gvk_rpc(d->inst, GVK_OP_CREATE_PIPELINE_LAYOUT, &req, sizeof(req), &out, &rlen);
+    if (rc == VK_SUCCESS) *pPipelineLayout = (VkPipelineLayout)out.handle;
+    return rc;
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_DestroyPipelineLayout(
+    VkDevice device, VkPipelineLayout pipelineLayout, const VkAllocationCallbacks *pAllocator) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pipelineLayout) return;
+    gvk_dev_obj_req_t req = {d->host_dev, (uint64_t)pipelineLayout};
+    (void)gvk_rpc(d->inst, GVK_OP_DESTROY_PIPELINE_LAYOUT, &req, sizeof(req), NULL, NULL);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL gvk_CreateGraphicsPipelines(
+    VkDevice device, VkPipelineCache pipelineCache, uint32_t createInfoCount,
+    const VkGraphicsPipelineCreateInfo *pCreateInfos,
+    const VkAllocationCallbacks *pAllocator, VkPipeline *pPipelines) {
+    (void)pipelineCache; (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pCreateInfos || !pPipelines || createInfoCount == 0)
+        return VK_ERROR_INITIALIZATION_FAILED;
+    for (uint32_t i = 0; i < createInfoCount; ++i) {
+        const VkGraphicsPipelineCreateInfo *ci = &pCreateInfos[i];
+        uint64_t vs = 0, fs = 0;
+        for (uint32_t s = 0; s < ci->stageCount; ++s) {
+            if (ci->pStages[s].stage == VK_SHADER_STAGE_VERTEX_BIT) vs = (uint64_t)ci->pStages[s].module;
+            if (ci->pStages[s].stage == VK_SHADER_STAGE_FRAGMENT_BIT) fs = (uint64_t)ci->pStages[s].module;
+        }
+        uint32_t vw = 640, vh = 480;
+        if (ci->pViewportState && ci->pViewportState->viewportCount > 0 && ci->pViewportState->pViewports) {
+            vw = (uint32_t)ci->pViewportState->pViewports[0].width;
+            vh = (uint32_t)ci->pViewportState->pViewports[0].height;
+        }
+        gvk_create_gpipe_req_t req = {
+            d->host_dev, (uint64_t)ci->layout, (uint64_t)ci->renderPass, vs, fs,
+            ci->pInputAssemblyState ? (uint32_t)ci->pInputAssemblyState->topology : 3u,
+            ci->pRasterizationState ? (uint32_t)ci->pRasterizationState->cullMode : 0u,
+            ci->pRasterizationState ? (uint32_t)ci->pRasterizationState->frontFace : 0u,
+            vw, vh, 0
+        };
+        gvk_handle_msg_t out = {0};
+        uint32_t rlen = sizeof(out);
+        VkResult rc = gvk_rpc(d->inst, GVK_OP_CREATE_GRAPHICS_PIPELINE, &req, sizeof(req), &out, &rlen);
+        if (rc != VK_SUCCESS) return rc;
+        pPipelines[i] = (VkPipeline)out.handle;
+    }
+    return VK_SUCCESS;
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_DestroyPipeline(
+    VkDevice device, VkPipeline pipeline, const VkAllocationCallbacks *pAllocator) {
+    (void)pAllocator;
+    gvk_dev_t *d = (gvk_dev_t *)device;
+    if (!d || !pipeline) return;
+    gvk_dev_obj_req_t req = {d->host_dev, (uint64_t)pipeline};
+    (void)gvk_rpc(d->inst, GVK_OP_DESTROY_PIPELINE, &req, sizeof(req), NULL, NULL);
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_CmdBeginRenderPass(
+    VkCommandBuffer commandBuffer, const VkRenderPassBeginInfo *pRenderPassBegin, VkSubpassContents contents) {
+    (void)contents;
+    gvk_cmdbuf_t *cb = (gvk_cmdbuf_t *)commandBuffer;
+    gvk_cmd_begin_rp_t br;
+    memset(&br, 0, sizeof(br));
+    br.hdr.op = GVK_CMD_BEGIN_RENDER_PASS;
+    br.hdr.size = sizeof(br);
+    br.render_pass = (uint64_t)pRenderPassBegin->renderPass;
+    br.framebuffer = (uint64_t)pRenderPassBegin->framebuffer;
+    br.x = pRenderPassBegin->renderArea.offset.x;
+    br.y = pRenderPassBegin->renderArea.offset.y;
+    br.w = pRenderPassBegin->renderArea.extent.width;
+    br.h = pRenderPassBegin->renderArea.extent.height;
+    if (pRenderPassBegin->clearValueCount > 0 && pRenderPassBegin->pClearValues) {
+        memcpy(br.clear_color, pRenderPassBegin->pClearValues[0].color.float32, sizeof(br.clear_color));
+    }
+    (void)gvk_cmdbuf_append(cb, &br, sizeof(br));
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_CmdEndRenderPass(VkCommandBuffer commandBuffer) {
+    gvk_cmdbuf_t *cb = (gvk_cmdbuf_t *)commandBuffer;
+    gvk_cmd_end_rp_t er = {{GVK_CMD_END_RENDER_PASS, sizeof(er)}};
+    (void)gvk_cmdbuf_append(cb, &er, sizeof(er));
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_CmdBindPipeline(
+    VkCommandBuffer commandBuffer, VkPipelineBindPoint pipelineBindPoint, VkPipeline pipeline) {
+    gvk_cmdbuf_t *cb = (gvk_cmdbuf_t *)commandBuffer;
+    gvk_cmd_bind_pipe_t bp = {{GVK_CMD_BIND_PIPELINE, sizeof(bp)}, (uint32_t)pipelineBindPoint, 0, (uint64_t)pipeline};
+    (void)gvk_cmdbuf_append(cb, &bp, sizeof(bp));
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_CmdPushConstants(
+    VkCommandBuffer commandBuffer, VkPipelineLayout layout, VkShaderStageFlags stageFlags,
+    uint32_t offset, uint32_t size, const void *pValues) {
+    gvk_cmdbuf_t *cb = (gvk_cmdbuf_t *)commandBuffer;
+    gvk_cmd_push_const_t pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.hdr.op = GVK_CMD_PUSH_CONSTANTS;
+    pc.hdr.size = sizeof(pc);
+    pc.layout = (uint64_t)layout;
+    pc.stage_flags = stageFlags;
+    pc.offset = offset;
+    pc.size = (size <= sizeof(pc.data)) ? size : (uint32_t)sizeof(pc.data);
+    if (pValues && pc.size > 0) memcpy(pc.data, pValues, pc.size);
+    (void)gvk_cmdbuf_append(cb, &pc, sizeof(pc));
+}
+
+static VKAPI_ATTR void VKAPI_CALL gvk_CmdDraw(
+    VkCommandBuffer commandBuffer, uint32_t vertexCount, uint32_t instanceCount,
+    uint32_t firstVertex, uint32_t firstInstance) {
+    gvk_cmdbuf_t *cb = (gvk_cmdbuf_t *)commandBuffer;
+    gvk_cmd_draw_t dr = {{GVK_CMD_DRAW, sizeof(dr)}, vertexCount, instanceCount, firstVertex, firstInstance};
+    (void)gvk_cmdbuf_append(cb, &dr, sizeof(dr));
+}
+
+// ---------------------------------------------------------------------------
 // Dispatch lookup tables & Khronos ICD exported entrypoints
 // ---------------------------------------------------------------------------
 static PFN_vkVoidFunction gvk_lookup(const char *name) {
@@ -986,6 +1238,23 @@ static PFN_vkVoidFunction gvk_lookup(const char *name) {
     MATCH(DestroyFence);
     MATCH(WaitForFences);
     MATCH(ResetFences);
+    MATCH(CreateShaderModule);
+    MATCH(DestroyShaderModule);
+    MATCH(CreateImageView);
+    MATCH(DestroyImageView);
+    MATCH(CreateRenderPass);
+    MATCH(DestroyRenderPass);
+    MATCH(CreateFramebuffer);
+    MATCH(DestroyFramebuffer);
+    MATCH(CreatePipelineLayout);
+    MATCH(DestroyPipelineLayout);
+    MATCH(CreateGraphicsPipelines);
+    MATCH(DestroyPipeline);
+    MATCH(CmdBeginRenderPass);
+    MATCH(CmdEndRenderPass);
+    MATCH(CmdBindPipeline);
+    MATCH(CmdPushConstants);
+    MATCH(CmdDraw);
     #undef MATCH
     return NULL;
 }

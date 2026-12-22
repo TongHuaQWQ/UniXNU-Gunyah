@@ -9,6 +9,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,14 +23,47 @@
 
 @implementation GVZDisplayView
 - (BOOL)acceptsFirstResponder { return YES; }
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    [self.window makeFirstResponder:self];
+}
+- (void)sendBytes:(const void *)buf len:(size_t)len {
+    if (self.keyWriteFd < 0 || !buf || len == 0) return;
+    (void)write(self.keyWriteFd, buf, len);
+}
 - (void)keyDown:(NSEvent *)event {
     if (self.keyWriteFd < 0) return;
     NSString *chars = event.characters;
-    if (chars.length > 0) {
-        NSData *utf8 = [chars dataUsingEncoding:NSUTF8StringEncoding];
-        if (utf8.length > 0) {
-            (void)write(self.keyWriteFd, utf8.bytes, utf8.length);
-        }
+    if (chars.length == 0) return;
+
+    unichar ch = [chars characterAtIndex:0];
+    switch (ch) {
+    case NSUpArrowFunctionKey:    [self sendBytes:"\x1b[A" len:3]; return;
+    case NSDownArrowFunctionKey:  [self sendBytes:"\x1b[B" len:3]; return;
+    case NSRightArrowFunctionKey: [self sendBytes:"\x1b[C" len:3]; return;
+    case NSLeftArrowFunctionKey:  [self sendBytes:"\x1b[D" len:3]; return;
+    case NSHomeFunctionKey:       [self sendBytes:"\x1b[H" len:3]; return;
+    case NSEndFunctionKey:        [self sendBytes:"\x1b[F" len:3]; return;
+    case NSPageUpFunctionKey:     [self sendBytes:"\x1b[5~" len:4]; return;
+    case NSPageDownFunctionKey:   [self sendBytes:"\x1b[6~" len:4]; return;
+    case NSDeleteFunctionKey:     [self sendBytes:"\x1b[3~" len:4]; return;
+    case 0x007f: {
+        uint8_t bs = 0x7f;
+        [self sendBytes:&bs len:1];
+        return;
+    }
+    case '\r':
+    case '\n': {
+        uint8_t cr = '\r';
+        [self sendBytes:&cr len:1];
+        return;
+    }
+    default: break;
+    }
+
+    NSData *utf8 = [chars dataUsingEncoding:NSUTF8StringEncoding];
+    if (utf8.length > 0) {
+        [self sendBytes:utf8.bytes len:utf8.length];
     }
 }
 @end
@@ -225,7 +259,7 @@ int main(int argc, const char *argv[]) {
                                @"mount -o remount,ro / 2>/dev/null || true; poweroff -f\"";
         } else {
             boot.commandLine = @"earlycon=uart8250,mmio32,0x09000000 console=tty0 console=ttyS0,115200n8 "
-                               @"root=/dev/vda rw init=/sbin/uke-init";
+                               @"root=/dev/vda rw uke.gui=1 init=/sbin/uke-init";
         }
         cfg.bootLoader = boot;
 
@@ -337,6 +371,7 @@ int main(int argc, const char *argv[]) {
             return pass ? 0 : 1;
         }
 
+        signal(SIGPIPE, SIG_IGN);
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.delegate = ctrl;
